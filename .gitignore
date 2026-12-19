@@ -1,0 +1,34 @@
+# 构建产物与临时文件
+/dist/
+*.exe
+*.test
+*.out
+*.prof
+*.log
+/mirai-server
+/mirai-client
+/mirai-server-*
+/mirai-client-*
+
+# 内核模块构建产物
+kernel/tcp_mirai/*.ko
+kernel/tcp_mirai/*.o
+kernel/tcp_mirai/*.mod
+kernel/tcp_mirai/*.mod.c
+kernel/tcp_mirai/*.symvers
+kernel/tcp_mirai/*.order
+kernel/tcp_mirai/.*.cmd
+kernel/tcp_mirai/.tmp_versions/
+
+# 防止仓库根目录的本地真实配置文件误提交（完整保留 examples/）
+/server.json
+/client.json
+/config.yaml
+*.local.json
+*.local.yaml
+
+# 系统与 IDE 文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

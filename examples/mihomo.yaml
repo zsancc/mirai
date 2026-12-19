@@ -1,0 +1,68 @@
+# mihomo (内嵌 mirai) 完整配置示例
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+
+tun:
+  enable: true
+  stack: system
+  auto-route: true
+  auto-detect-interface: true
+  dns-hijack:
+    - any:53
+
+proxies:
+  # 主用节点（日常 AI、网页、高丢包晚高峰首选）：UDP 优先（自研 Mirai-CC 流控），UDP 不通时自动回落 TCP
+  - name: "Mirai-Auto"
+    type: mirai
+    server: example.com
+    port: 2012
+    # udp-port: 55891          # 若服务端 TCP 与 UDP 使用不同端口，在此单独指定 UDP 端口
+    # udp-ports: "55524-55526" # 可选：服务端监听多 UDP 端口时开启多口跳跃
+    transport: auto
+    public-key: "REPLACE_WITH_64_HEX_SERVER_PUBLIC_KEY"
+    user-id: "device-001"
+    psk: "REPLACE_WITH_64_HEX_USER_PSK"
+    cipher: aes-256-gcm
+    obfs-seed: ""
+    udp: true
+    udp-cc: mirai
+
+  # 大流量下载专用节点（可选）：同一服务端与同一密钥，0 丢包好线路满速拉大文件时切换
+  - name: "Mirai-TCP"
+    type: mirai
+    server: example.com
+    port: 2012
+    transport: tcp
+    public-key: "REPLACE_WITH_64_HEX_SERVER_PUBLIC_KEY"
+    user-id: "device-001"
+    psk: "REPLACE_WITH_64_HEX_USER_PSK"
+    cipher: aes-256-gcm
+    obfs-seed: ""
+    udp: true
+    enable-idle-pool: true
+
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - Mirai-Auto
+      - Mirai-TCP
+      - DIRECT
+
+rules:
+  - GEOIP,PRIVATE,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT
+  - MATCH,Proxy

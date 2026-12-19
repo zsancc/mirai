@@ -1,0 +1,65 @@
+diff --git a/adapter/parser.go b/adapter/parser.go
+index 065bcc2..dd1ec2f 100644
+--- a/adapter/parser.go
++++ b/adapter/parser.go
+@@ -167,6 +167,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 			break
+ 		}
+ 		proxy, err = outbound.NewMieru(*mieruOption)
++	case "mirai":
++		miraiOption := &outbound.MiraiOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, miraiOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewMirai(*miraiOption)
+ 	case "anytls":
+ 		anytlsOption := &outbound.AnyTLSOption{BasicOption: basicOption}
+ 		err = decoder.Decode(mapping, anytlsOption)
+diff --git a/constant/adapters.go b/constant/adapters.go
+index 9b0b70c..e670c42 100644
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -45,6 +45,7 @@ const (
+ 	Tuic
+ 	Ssh
+ 	Mieru
++	Mirai
+ 	AnyTLS
+ 	Sudoku
+ 	Masque
+@@ -222,6 +223,8 @@ func (at AdapterType) String() string {
+ 		return "Ssh"
+ 	case Mieru:
+ 		return "Mieru"
++	case Mirai:
++		return "Mirai"
+ 	case AnyTLS:
+ 		return "AnyTLS"
+ 	case Sudoku:
+diff --git a/go.mod b/go.mod
+index 7784e96..2bdf9c2 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,6 +1,6 @@
+ module github.com/metacubex/mihomo
+ 
+-go 1.20
++go 1.24
+ 
+ require (
+ 	github.com/bahlo/generic-list-go v0.2.0
+@@ -8,6 +8,7 @@ require (
+ 	github.com/dlclark/regexp2 v1.12.0
+ 	github.com/easytier/easytier/easytier-go v0.0.0-20261111015056-2abb1676b475
+ 	github.com/enfein/mieru/v3 v3.40.0
++	github.com/zsancc/mirai v0.0.0
+ 	github.com/gobwas/ws v1.4.0
+ 	github.com/gofrs/uuid/v5 v5.4.0
+ 	github.com/golang/snappy v1.0.0
+@@ -149,3 +150,5 @@ require (
+ 
+ // for https://github.com/golang/protobuf/issues/1704
+ replace google.golang.org/protobuf => github.com/metacubex/protobuf-go v0.0.0-20260306035419-7ceee0674686
++
++replace github.com/zsancc/mirai => ../mirai

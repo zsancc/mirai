@@ -1,0 +1,28 @@
+{
+  "listen": ":2012",
+  "udp_listen": ":2012",
+  "udp_cc": "mirai",
+  "udp_max_send_mbps": 0,
+  "udp_max_recv_mbps": 0,
+  "udp_mtu": 1350,
+  "udp_max_conn_window_mb": 0,
+  "udp_max_stream_window_mb": 0,
+  "udp_sock_buf_kb": 0,
+  "udp_idle_timeout_sec": 120,
+  "tcp_idle_timeout_sec": 90,
+  "memory_limit_mb": 0,
+  "private_key": "REPLACE_WITH_OUTPUT_OF_mirai-server_-genkey",
+  "public_key": "REPLACE_WITH_OUTPUT_OF_mirai-server_-genkey",
+  "admin_listen": "127.0.0.1:19090",
+  "admin_token": "replace-with-random-secret-token",
+  "obfs_seed": "",
+  "congestion_control": "auto",
+  "users": [
+    {
+      "id": "device-001",
+      "psk": "REPLACE_WITH_OUTPUT_OF_mirai-server_-genkey",
+      "max_rate_bps": 0,
+      "max_conns": 0
+    }
+  ]
+}

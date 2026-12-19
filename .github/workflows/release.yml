@@ -1,0 +1,114 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0; empty = auto snapshot)'
+        required: false
+        default: ''
+      mihomo_tag:
+        description: 'Upstream MetaCubeX/mihomo tag to embed'
+        required: false
+        default: 'v1.19.35'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      MIHOMO_TAG: ${{ inputs.mihomo_tag || 'v1.19.35' }}
+    steps:
+      - name: Checkout mirai
+        uses: actions/checkout@v4
+        with:
+          path: mirai
+
+      - name: Checkout upstream mihomo
+        uses: actions/checkout@v4
+        with:
+          repository: MetaCubeX/mihomo
+          ref: ${{ env.MIHOMO_TAG }}
+          fetch-depth: 1
+          path: mihomo
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.2'
+          cache: true
+          cache-dependency-path: |
+            mirai/go.sum
+            mihomo/go.sum
+
+      - name: Run mirai unit tests (with -race)
+        working-directory: mirai
+        run: go test -race -timeout 120s -count=1 ./pkg/...
+
+      - name: Integrate mirai into mihomo & run E2E test
+        run: |
+          cp mirai/integrations/mihomo/adapter/outbound/mirai.go mihomo/adapter/outbound/
+          cp mirai/integrations/mihomo/adapter/outbound/mirai_test.go mihomo/adapter/outbound/
+          git -C mihomo apply --ignore-whitespace ../mirai/integrations/mihomo/mihomo-v1.19.35-mirai.patch
+          cd mihomo
+          go test -v -timeout 90s -count=1 -run TestMihomoMiraiDualStackEndToEnd ./adapter/outbound
+
+      - name: Determine release tag
+        id: rel
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v0.0.0-$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cross-compile all platform binaries
+        env:
+          MIHOMO_DIR: ${{ github.workspace }}/mihomo
+          OUT_DIR: ${{ github.workspace }}/dist
+          MIRAI_VERSION: ${{ steps.rel.outputs.tag }}
+        run: bash mirai/scripts/build-release.sh
+
+      - name: Verify compiled Linux binaries
+        run: |
+          chmod +x dist/mirai-server-linux-amd64 dist/mirai-client-linux-amd64 dist/mihomo-mirai-linux-amd64
+          dist/mirai-server-linux-amd64 -version
+          dist/mirai-client-linux-amd64 -version
+          dist/mirai-server-linux-amd64 -genkey >/dev/null
+          dist/mihomo-mirai-linux-amd64 -v
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: Mirai ${{ steps.rel.outputs.tag }} (mihomo ${{ env.MIHOMO_TAG }})
+          generate_release_notes: true
+          body: |
+            **v1.0.4 更新**　原生 UDP 数据报在超时前刷新读期限时复用计时器，减少频繁收发时的内存分配。配置、握手格式和流式传输行为沿用 v1.0.3。
+
+            **升级提醒**　从 v1.0.3 起，UDP 握手使用版本 2，无法与 v1.0.2 及更早版本的 UDP 握手互通。请同步升级服务端和客户端（含内嵌 Mirai 的 Mihomo）。TCP 协议格式保持不变。
+
+            ### 产物说明
+            - **服务端（纯静态零依赖，原生兼容 Alpine / Debian / Ubuntu / Docker / LXC / OpenWrt，内置 `Mirai-CC` UDP 流控与 64MB~64GB 自动内存自适应）**：
+              - `mirai-server-linux-amd64` / `arm64` / `armv7` / `386`
+            - **内嵌 `mirai` 的 `mihomo` 客户端（基于 `${{ env.MIHOMO_TAG }}`，启用 `with_gvisor` TUN 支持）**：
+              - `mihomo-mirai-windows-amd64.exe` / `arm64.exe`
+              - `mihomo-mirai-linux-amd64` / `arm64`
+              - `mihomo-mirai-darwin-amd64` / `arm64`
+            - **独立轻量 SOCKS5 客户端**：
+              - `mirai-client-{windows,linux,darwin}-{amd64,arm64}`
+            - **完整性校验**：`SHA256SUMS.txt`
+
+            详细部署与配置教程见 [README.md](https://github.com/zsancc/mirai/blob/main/README.md)。
+          files: |
+            dist/*
