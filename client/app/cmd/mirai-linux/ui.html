@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mirai</title>
+<style>
+:root{--bg1:#f4f6fa;--bg2:#ebf0f7;--card:#ffffff;--border:#e2e8f0;--text:#0f172a;--muted:#64748b;--faint:#94a3b8;--accent:#2563eb;--accent2:#1d4ed8;--accent-soft:#eff6ff;--conn:#10b981;--conn2:#059669;--conn-soft:#ecfdf5;--global:#7c3aed;--danger:#dc2626;--danger-soft:#fef2f2;--track:#f1f5f9;--shadow:0 6px 20px rgba(15,23,42,.05)}
+body[data-theme="ocean"]{--bg1:#f0f9ff;--bg2:#e0f2fe;--accent:#0284c7;--accent2:#0369a1;--accent-soft:#e0f2fe;--conn:#0ea5e9;--conn2:#0284c7;--conn-soft:#e0f2fe}
+body[data-theme="violet"]{--bg1:#f5f3ff;--bg2:#ede9fe;--accent:#7c3aed;--accent2:#6d28d9;--accent-soft:#f3e8ff;--conn:#8b5cf6;--conn2:#7c3aed;--conn-soft:#f3e8ff}
+body[data-theme="coral"]{--bg1:#fff7ed;--bg2:#ffedd5;--accent:#ea580c;--accent2:#c2410c;--accent-soft:#ffedd5;--conn:#f97316;--conn2:#ea580c;--conn-soft:#fff7ed}
+body[data-theme="obsidian"]{--bg1:#0b1120;--bg2:#0f172a;--card:#151f32;--border:#26334d;--text:#f1f5f9;--muted:#94a3b8;--faint:#64748b;--accent:#3b82f6;--accent2:#2563eb;--accent-soft:#1e3a5f;--conn:#10b981;--conn2:#059669;--conn-soft:#064e3b;--danger:#f87171;--danger-soft:#3f1d24;--track:#1e293b;--shadow:0 8px 24px rgba(0,0,0,.35)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,var(--bg1),var(--bg2));color:var(--text)}
+.wrap{max-width:960px;margin:0 auto;padding:18px 22px 28px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+.brand-row{display:flex;align-items:center;gap:12px}
+.brand{font-size:21px;font-weight:800;letter-spacing:-.3px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;background:var(--card);border:1px solid var(--border);font-size:12px;color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--faint)}
+.dot.on{background:var(--conn)}
+.dot.mid{background:#f59e0b}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 14px;border-radius:11px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:13px;font-weight:600;cursor:pointer;transition:.15s}
+.btn:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent;color:#fff}
+.btn.primary:hover{opacity:.92;color:#fff}
+.btn.danger{background:var(--danger-soft);border-color:var(--danger);color:var(--danger)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:18px;box-shadow:var(--shadow)}
+.hero{display:flex;align-items:center;justify-content:space-between;padding:20px 24px;margin-bottom:14px;cursor:pointer}
+.hero-left{display:flex;align-items:center;gap:18px}
+.orb{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;background:var(--track);border:1px solid var(--border);color:var(--muted);font-size:24px;font-weight:700;transition:.2s}
+.orb.on{background:linear-gradient(135deg,var(--conn),var(--conn2));color:#fff;border-color:transparent;box-shadow:0 0 0 8px rgba(16,185,129,.15)}
+.orb.mid{background:linear-gradient(135deg,#fbbf24,#d97706);color:#fff;border-color:transparent}
+.hero-title{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:800}
+.tag{font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;background:var(--track);color:var(--muted);border:1px solid var(--border)}
+.tag.on{background:var(--conn-soft);color:var(--conn2);border-color:rgba(16,185,129,.35)}
+.tag.global{background:rgba(124,58,237,.12);color:var(--global);border-color:rgba(124,58,237,.3)}
+.hero-sub{margin-top:5px;font-size:13px;color:var(--muted)}
+.switch{width:56px;height:30px;border-radius:999px;background:var(--border);position:relative;transition:.2s;flex-shrink:0}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 1px 4px rgba(0,0,0,.2)}
+.switch.on{background:var(--conn)}
+.switch.on::after{left:29px}
+.banner{padding:10px 14px;border-radius:12px;margin-bottom:12px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.banner.err{background:var(--danger-soft);border:1px solid rgba(220,38,38,.3);color:var(--danger)}
+.banner.info{background:var(--accent-soft);border:1px solid rgba(37,99,235,.25);color:var(--accent)}
+.banner.warn{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:#b45309}
+.bento{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:14px}
+@media(max-width:740px){.bento{grid-template-columns:1fr}}
+.bento-card{padding:12px 14px;border-radius:15px}
+.bento-h{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:10px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;background:var(--track);border:1px solid var(--border);border-radius:10px}
+.seg button{border:none;background:transparent;color:var(--muted);font-weight:700;font-size:13px;padding:7px;border-radius:8px;cursor:pointer}
+.seg button.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff}
+.seg button.active.glob{background:linear-gradient(135deg,#8b5cf6,#6d28d9)}
+.metric-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding-top:4px}
+.metric-main{font-size:18px;font-weight:800}
+.metric-sub{font-size:13px;font-weight:700;color:var(--muted)}
+.nodes-card{padding:16px 18px}
+.nodes-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:12px}
+.nodes-title{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:800}
+.cnt{font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent)}
+.node-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 14px;border-radius:12px;border:1px solid var(--border);background:var(--card);margin-bottom:8px;transition:.15s}
+.node-row:hover{border-color:var(--accent)}
+.node-row.sel{background:var(--accent-soft);border-color:var(--accent);box-shadow:inset 4px 0 0 var(--accent)}
+.node-main{min-width:0;flex:1;cursor:pointer}
+.node-name{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node-sub{font-size:12px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.delay{min-width:64px;text-align:center;font-size:11px;font-weight:700;padding:5px 9px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--muted);cursor:pointer}
+.delay.good{background:var(--conn-soft);color:var(--conn2);border-color:rgba(16,185,129,.35)}
+.delay.mid{background:rgba(245,158,11,.12);color:#b45309;border-color:rgba(245,158,11,.35)}
+.delay.bad{background:var(--danger-soft);color:var(--danger);border-color:rgba(220,38,38,.3)}
+.mini{padding:5px 9px;border-radius:8px;border:1px solid var(--border);background:var(--track);color:var(--muted);font-size:11px;font-weight:600;cursor:pointer}
+.mini:hover{border-color:var(--accent);color:var(--accent)}
+.mini.del:hover{border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}
+.foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px;font-size:12px;color:var(--faint)}
+.empty{text-align:center;padding:38px 16px;color:var(--muted)}
+.modal-bg{position:fixed;inset:0;background:rgba(15,23,42,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal-bg.open{display:flex}
+.modal{width:100%;max-width:660px;max-height:88vh;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:20px 22px;box-shadow:0 20px 50px rgba(0,0,0,.28)}
+.modal h3{margin:0 0 14px;font-size:18px}
+.tabs{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+.tabs button{padding:7px 12px;border-radius:9px;border:1px solid var(--border);background:var(--track);color:var(--muted);font-weight:700;font-size:12px;cursor:pointer}
+.tabs button.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.grid2{grid-template-columns:1fr}}
+label.field{display:block;font-size:12px;color:var(--muted);margin-bottom:10px}
+label.field input,label.field select,label.field textarea{width:100%;margin-top:4px;padding:8px 10px;border-radius:9px;border:1px solid var(--border);background:var(--track);color:var(--text);font-size:13px;font-family:inherit}
+label.field textarea{min-height:110px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+pre.logbox{margin:0;padding:12px;border-radius:12px;background:#0b1220;color:#cbd5e1;font-size:12px;line-height:1.5;max-height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:9px 16px;border-radius:10px;font-size:13px;display:none;z-index:99}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand-row">
+      <div class="brand">Mirai</div>
+      <div class="pill"><span id="topDot" class="dot"></span><span id="topBadge">本地自管 · Linux</span></div>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn" onclick="openLogs()">运行日志</button>
+      <button class="btn" onclick="openSettings()">偏好设置</button>
+    </div>
+  </div>
+
+  <div class="card hero" onclick="toggleConn()">
+    <div class="hero-left">
+      <div id="heroOrb" class="orb">⏻</div>
+      <div>
+        <div class="hero-title"><span id="heroTitle">代理未开启</span><span id="heroTag" class="tag">待机</span></div>
+        <div id="heroSub" class="hero-sub">点击即可一键连接内置 Mihomo v1.19.36 + Mirai 内核</div>
+      </div>
+    </div>
+    <div id="heroSw" class="switch"></div>
+  </div>
+
+  <div id="errBar" class="banner err" style="display:none"></div>
+  <div id="updBar" class="banner warn" style="display:none"></div>
+  <div id="notBar" class="banner info" style="display:none"></div>
+
+  <div class="bento">
+    <div class="card bento-card">
+      <div class="bento-h"><span>分流策略</span><span id="modeSub">大陆与内网直连</span></div>
+      <div class="seg">
+        <button id="btnRule" onclick="setMode('rule')">绕过大陆</button>
+        <button id="btnGlobal" onclick="setMode('global')">全局代理</button>
+      </div>
+    </div>
+    <div class="card bento-card">
+      <div class="bento-h"><span>实时吞吐速率</span><span>直连 /connections</span></div>
+      <div class="metric-row">
+        <div class="metric-main" id="downRate">↓ 0 B/s</div>
+        <div class="metric-sub" id="upRate">↑ 0 B/s</div>
+      </div>
+    </div>
+    <div class="card bento-card">
+      <div class="bento-h"><span>累计代理流量</span><span>全部线路汇总</span></div>
+      <div class="metric-row">
+        <div class="metric-main" id="downTotal">↓ 0 B</div>
+        <div class="metric-sub" id="upTotal">↑ 0 B</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card nodes-card">
+    <div class="nodes-head">
+      <div class="nodes-title">线路节点 <span id="nodeCnt" class="cnt">0</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" id="btnDelayAll" onclick="delayAll()">全部测速</button>
+        <button class="btn primary" onclick="openNodeModal(null)">+ 导入 / 添加节点</button>
+      </div>
+    </div>
+    <div id="nodeList"></div>
+  </div>
+
+  <div class="foot">
+    <div id="footLeft">监听 127.0.0.1:17890</div>
+    <div id="footRight">Mirai Desktop</div>
+  </div>
+</div>
+
+<!-- 节点添加/导入弹窗 -->
+<div id="nodeModal" class="modal-bg">
+  <div class="modal">
+    <h3 id="nodeModalTitle">导入或添加代理节点</h3>
+    <div class="tabs">
+      <button id="ntab0" class="active" onclick="switchNodeTab(0)">链接 / YAML 批量导入</button>
+      <button id="ntab1" onclick="switchNodeTab(1)">Mirai 表单填写 / 编辑</button>
+    </div>
+    <div id="npanel0">
+      <label class="field">粘贴 mirai:// 分享链接（支持多行）、Base64 订阅或 Mihomo YAML 节点
+        <textarea id="impText" placeholder="mirai://user:psk@example.com:2012?pk=...#节点名"></textarea>
+      </label>
+    </div>
+    <div id="npanel1" style="display:none">
+      <input type="hidden" id="nfId">
+      <div class="grid2">
+        <label class="field">节点备注<input id="nfName" placeholder="例如：日本节点-01"></label>
+        <label class="field">传输模式<select id="nfTransport"><option value="auto">auto（UDP 优先，不通回落 TCP）</option><option value="udp">udp（仅 UDP）</option><option value="tcp">tcp（仅 TCP）</option></select></label>
+        <label class="field">服务器地址<input id="nfServer" placeholder="example.com 或 IP"></label>
+        <label class="field">端口<input id="nfPort" type="number" value="2012"></label>
+        <label class="field">独立 UDP 端口（同 TCP 留空）<input id="nfUdpPort" type="number" placeholder="0"></label>
+        <label class="field">多口跳跃（可选）<input id="nfUdpPorts" placeholder="如 55524-55526"></label>
+      </div>
+      <label class="field">服务端公钥 (public-key, 64位十六进制)<input id="nfPk"></label>
+      <div class="grid2">
+        <label class="field">用户 ID (user-id)<input id="nfUid" placeholder="default"></label>
+        <label class="field">混淆种子（可选）<input id="nfSeed"></label>
+      </div>
+      <label class="field">用户密钥 (psk, 64位十六进制)<input id="nfPsk"></label>
+      <div class="grid2">
+        <label class="field">UDP 流控引擎<select id="nfCc"><option value="mirai">Mirai-CC (默认)</option><option value="brutal">Brutal</option></select></label>
+        <label class="field">加密套件<select id="nfCipher"><option value="aes-256-gcm">aes-256-gcm</option><option value="chacha20-poly1305">chacha20-poly1305</option></select></label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('nodeModal')">取消</button>
+      <button class="btn primary" onclick="submitNode()">确认保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 偏好设置弹窗 -->
+<div id="setModal" class="modal-bg">
+  <div class="modal">
+    <h3>偏好与网络设置</h3>
+    <div class="tabs">
+      <button id="stab0" class="active" onclick="switchSetTab(0)">常规与外观</button>
+      <button id="stab1" onclick="switchSetTab(1)">TUN 与 DNS</button>
+      <button id="stab2" onclick="switchSetTab(2)">分流与高级</button>
+      <button id="stab3" onclick="switchSetTab(3)">规则与维护</button>
+    </div>
+    <div id="spanel0">
+      <div class="grid2">
+        <label class="field">本地混合代理端口<input id="sfPort" type="number"></label>
+        <label class="field">界面主题<select id="sfTheme">
+          <option value="emerald">翡翠晴空</option>
+          <option value="ocean">深海静谧</option>
+          <option value="violet">星云紫韵</option>
+          <option value="coral">暖阳珊瑚</option>
+          <option value="obsidian">曜石暗夜</option>
+        </select></label>
+      </div>
+      <label class="field"><input id="sfLan" type="checkbox" style="width:auto"> 允许局域网共享本机代理端口</label>
+      <label class="field"><input id="sfAutoUpd" type="checkbox" style="width:auto"> 自动检测 GitHub Release 更新</label>
+    </div>
+    <div id="spanel1" style="display:none">
+      <label class="field"><input id="sfTun" type="checkbox" style="width:auto"> 启用全局 TUN 网卡（Linux 需 root 或 CAP_NET_ADMIN）</label>
+      <div class="grid2">
+        <label class="field">TUN 协议栈<select id="sfStack"><option value="">默认 (mixed)</option><option value="mixed">mixed</option><option value="system">system</option><option value="gvisor">gvisor</option></select></label>
+        <label class="field">MTU (0=1360)<input id="sfMtu" type="number"></label>
+        <label class="field">DNS 模式<select id="sfDns"><option value="">默认 (fake-ip)</option><option value="fake-ip">fake-ip</option><option value="redir-host">redir-host</option></select></label>
+      </div>
+      <label class="field"><input id="sfNoQuic" type="checkbox" style="width:auto"> 屏蔽代理流量的 UDP 443 (QUIC)</label>
+    </div>
+    <div id="spanel2" style="display:none">
+      <label class="field">强制走代理域名（每行一个）<textarea id="sfProxyDom"></textarea></label>
+      <label class="field">强制直连域名（每行一个）<textarea id="sfDirectDom"></textarea></label>
+      <label class="field">绕过 TUN 网段/IP（每行一个）<textarea id="sfBypass"></textarea></label>
+      <label class="field">自定义 Mihomo YAML 覆盖<textarea id="sfYaml"></textarea></label>
+    </div>
+    <div id="spanel3" style="display:none">
+      <div id="maintInfo" style="font-size:13px;color:var(--muted);margin-bottom:14px;line-height:1.7"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary" onclick="updateGeo()">更新官方 Geo 规则</button>
+        <button class="btn" onclick="checkUpdate()">检查 GitHub 更新</button>
+        <button class="btn danger" onclick="resetStats()">清零本地流量统计</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('setModal')">取消</button>
+      <button class="btn primary" onclick="savePrefs()">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- 日志弹窗 -->
+<div id="logModal" class="modal-bg">
+  <div class="modal" style="max-width:780px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h3 style="margin:0">实时运行日志</h3>
+      <div style="display:flex;gap:6px">
+        <select id="logLevel" onchange="loadLogs()" style="padding:5px 8px;border-radius:8px;border:1px solid var(--border);background:var(--track);color:var(--text)">
+          <option value="">全部级别</option><option value="info">INFO</option><option value="warn">WARN</option><option value="error">ERROR</option>
+        </select>
+        <button class="btn" onclick="loadLogs()">刷新</button>
+        <button class="btn danger" onclick="clearLogs()">清空</button>
+        <button class="btn" onclick="closeModal('logModal')">关闭</button>
+      </div>
+    </div>
+    <pre id="logContent" class="logbox">加载中...</pre>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+<script>
+const urlTok = new URLSearchParams(location.search).get('token');
+if (urlTok) { sessionStorage.setItem('mirai_token', urlTok); history.replaceState(null, '', '/'); }
+const TOKEN = sessionStorage.getItem('mirai_token') || '';
+let STATE = null, nodeTab = 0;
+
+async function api(path, method='GET', body=null) {
+  const opts = { method, headers: { 'X-Mirai-Token': TOKEN } };
+  if (body !== null) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const r = await fetch(path, opts);
+  const d = await r.json();
+  if (!r.ok && d.error) throw new Error(d.error);
+  return d;
+}
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.style.display = 'block';
+  clearTimeout(window._t); window._t = setTimeout(() => el.style.display = 'none', 2600);
+}
+function fmtBytes(n) {
+  if (!n || n <= 0) return '0 B';
+  const u = ['B','KB','MB','GB','TB']; let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return i === 0 ? `${Math.round(v)} B` : `${v.toFixed(1)} ${u[i]}`;
+}
+function esc(s) { return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function render(d) {
+  STATE = d;
+  const s = d.snapshot;
+  document.body.dataset.theme = (s.prefs && s.prefs.theme) || 'emerald';
+  document.getElementById('topDot').className = 'dot ' + (s.connected ? 'on' : s.connecting ? 'mid' : '');
+  document.getElementById('topBadge').textContent = s.geoReady ? '本地自管 · 官方 Geo 已就绪' : '本地自管 · 待同步 Geo';
+
+  const orb = document.getElementById('heroOrb');
+  const sw = document.getElementById('heroSw');
+  const tag = document.getElementById('heroTag');
+  const port = s.activeMixedPort || (s.prefs && s.prefs.mixedPort) || 17890;
+  if (s.connecting) {
+    orb.className = 'orb mid'; sw.className = 'switch on';
+    document.getElementById('heroTitle').textContent = '正在建立连接';
+    tag.className = 'tag'; tag.textContent = '握手中';
+    document.getElementById('heroSub').textContent = s.busyText || '正在启动内置 Mihomo + Mirai 内核...';
+  } else if (s.connected) {
+    orb.className = 'orb on'; sw.className = 'switch on';
+    document.getElementById('heroTitle').textContent = s.tunEnabled ? 'TUN 隧道已连通' : '本地代理已运行';
+    if (s.mode === 'global' || s.geoDegraded) { tag.className = 'tag global'; tag.textContent = '全局代理'; }
+    else { tag.className = 'tag on'; tag.textContent = '智能分流'; }
+    document.getElementById('heroSub').textContent = `混合端口 ${port} · 当前线路：${s.selectedNode || '默认'}`;
+  } else {
+    orb.className = 'orb'; sw.className = 'switch';
+    document.getElementById('heroTitle').textContent = '代理未开启';
+    tag.className = 'tag'; tag.textContent = '待机';
+    document.getElementById('heroSub').textContent = s.nodes.length ? `就绪待命 · 混合端口 ${port} · 预设线路：${s.selectedNode || s.nodes[0].name}` : '尚未添加节点，请点击下方「导入 / 添加节点」';
+  }
+
+  const errBar = document.getElementById('errBar');
+  errBar.style.display = s.errorText ? 'flex' : 'none'; errBar.textContent = s.errorText || '';
+
+  const updBar = document.getElementById('updBar');
+  if (s.clientUpdateVer && s.clientUpdateState) {
+    updBar.style.display = 'flex';
+    if (s.clientUpdateState === 'ready') {
+      updBar.innerHTML = `<span>GitHub 新版本 ${esc(s.clientUpdateVer)} 已校验就绪</span><button class="btn primary" onclick="applyUpdate()">立即原地更新</button>`;
+    } else if (s.clientUpdateState === 'downloading') {
+      updBar.textContent = `正在下载新版本 ${s.clientUpdateVer} (${s.clientUpdatePercent}%)...`;
+    } else {
+      updBar.textContent = `更新 ${s.clientUpdateVer}: ${s.clientUpdateError || s.clientUpdateState}`;
+    }
+  } else updBar.style.display = 'none';
+
+  const notBar = document.getElementById('notBar');
+  notBar.style.display = (!s.errorText && s.noticeText) ? 'flex' : 'none'; notBar.textContent = s.noticeText || '';
+
+  document.getElementById('btnRule').className = s.mode !== 'global' ? 'active' : '';
+  document.getElementById('btnGlobal').className = s.mode === 'global' ? 'active glob' : '';
+  document.getElementById('modeSub').textContent = s.mode === 'global' ? '公网全量走代理' : '大陆与内网直连';
+  document.getElementById('downRate').textContent = '↓ ' + fmtBytes(s.downRate) + '/s';
+  document.getElementById('upRate').textContent = '↑ ' + fmtBytes(s.upRate) + '/s';
+  document.getElementById('downTotal').textContent = '↓ ' + fmtBytes(s.downTotal);
+  document.getElementById('upTotal').textContent = '↑ ' + fmtBytes(s.upTotal);
+  document.getElementById('nodeCnt').textContent = s.nodes.length;
+  document.getElementById('btnDelayAll').textContent = s.testingDelays ? '测速中..' : '全部测速';
+
+  const list = document.getElementById('nodeList');
+  if (!s.nodes.length) {
+    list.innerHTML = `<div class="empty"><div style="font-size:15px;font-weight:700;margin-bottom:8px">尚未添加 Mirai 节点</div><div style="font-size:12px;margin-bottom:14px">支持粘贴服务端生成的 mirai:// 分享链接或手动填写参数</div><button class="btn primary" onclick="openNodeModal(null)">导入 / 添加节点</button></div>`;
+  } else {
+    list.innerHTML = s.nodes.map(n => {
+      let dCls = 'delay', dTxt = '测速';
+      if (n.testing) dTxt = '测速中..';
+      else if (n.delayMs > 0) { dTxt = n.delayMs + ' ms'; dCls += n.delayMs >= 380 ? ' bad' : n.delayMs >= 160 ? ' mid' : ' good'; }
+      else if (n.delayMs < 0) { dTxt = '超时'; dCls += ' bad'; }
+      const tot = n.upBytes + n.downBytes;
+      return `<div class="node-row ${n.selected?'sel':''}">
+        <div class="node-main" onclick="selectNode('${esc(n.name)}')">
+          <div class="node-name">${esc(n.name)}</div>
+          <div class="node-sub">${esc(n.endpointSummary)} · 已用 ${fmtBytes(tot)} (↓ ${fmtBytes(n.downBytes)} ↑ ${fmtBytes(n.upBytes)})</div>
+        </div>
+        <div class="node-actions">
+          <button class="${dCls}" onclick="delayOne('${esc(n.name)}')">${dTxt}</button>
+          <button class="mini" onclick="copyLink('${esc(n.id)}')">链接</button>
+          <button class="mini" onclick="editNode('${esc(n.id)}')">编辑</button>
+          <button class="mini del" onclick="delNode('${esc(n.id)}','${esc(n.name)}')">删除</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  const bind = (s.prefs && s.prefs.allowLan) ? `0.0.0.0:${port} (局域网共享)` : `127.0.0.1:${port}`;
+  document.getElementById('footLeft').textContent = `监听 ${bind} · 数据目录 ${d.dataDir}`;
+  document.getElementById('footRight').textContent = `Mirai v${d.clientVersion} · Mihomo ${s.coreVersion || 'v1.19.36-mirai'}`;
+}
+
+async function refresh() { try { render(await api('/api/status')); } catch(e) {} }
+async function toggleConn() { try { render(await api('/api/toggle','POST')); } catch(e) { toast(e.message); refresh(); } }
+async function setMode(m) { try { render(await api('/api/mode','POST',{mode:m})); } catch(e) { toast(e.message); } }
+async function selectNode(name) { try { render(await api('/api/select','POST',{name})); toast('已切换至 ' + name); } catch(e) { toast(e.message); } }
+async function delayOne(name) { try { render(await api('/api/delay/one','POST',{name})); } catch(e) { toast(e.message); } }
+async function delayAll() { try { render(await api('/api/delay/all','POST')); } catch(e) { toast(e.message); } }
+async function copyLink(id) {
+  try {
+    const r = await api('/api/nodes/export?id=' + encodeURIComponent(id));
+    await navigator.clipboard.writeText(r.link);
+    toast('已复制 mirai:// 分享链接');
+  } catch(e) { toast(e.message); }
+}
+async function delNode(id, name) {
+  if (!confirm(`确定删除节点「${name}」吗？`)) return;
+  try { render(await api('/api/nodes/delete','POST',{id})); toast('已删除节点'); } catch(e) { toast(e.message); }
+}
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function switchNodeTab(i) {
+  nodeTab = i;
+  document.getElementById('ntab0').className = i===0 ? 'active' : '';
+  document.getElementById('ntab1').className = i===1 ? 'active' : '';
+  document.getElementById('npanel0').style.display = i===0 ? 'block' : 'none';
+  document.getElementById('npanel1').style.display = i===1 ? 'block' : 'none';
+}
+function openNodeModal(prof) {
+  document.getElementById('impText').value = '';
+  if (prof) {
+    document.getElementById('nodeModalTitle').textContent = '编辑节点 · ' + prof.name;
+    document.getElementById('nfId').value = prof.id || '';
+    document.getElementById('nfName').value = prof.name || '';
+    document.getElementById('nfServer').value = prof.server || '';
+    document.getElementById('nfPort').value = prof.port || 2012;
+    document.getElementById('nfUdpPort').value = prof.udpPort || '';
+    document.getElementById('nfUdpPorts').value = prof.udpPorts || '';
+    document.getElementById('nfTransport').value = prof.transport || 'auto';
+    document.getElementById('nfPk').value = prof.publicKey || '';
+    document.getElementById('nfUid').value = prof.userId || '';
+    document.getElementById('nfPsk').value = prof.psk || '';
+    document.getElementById('nfSeed').value = prof.obfsSeed || '';
+    document.getElementById('nfCc').value = prof.udpCc || 'mirai';
+    document.getElementById('nfCipher').value = prof.cipher || 'aes-256-gcm';
+    switchNodeTab(1);
+  } else {
+    document.getElementById('nodeModalTitle').textContent = '导入或添加代理节点';
+    ['nfId','nfName','nfServer','nfUdpPort','nfUdpPorts','nfPk','nfUid','nfPsk','nfSeed'].forEach(k => document.getElementById(k).value = '');
+    document.getElementById('nfPort').value = 2012;
+    document.getElementById('nfTransport').value = 'auto';
+    document.getElementById('nfCc').value = 'mirai';
+    document.getElementById('nfCipher').value = 'aes-256-gcm';
+    switchNodeTab(0);
+  }
+  document.getElementById('nodeModal').classList.add('open');
+}
+function editNode(id) {
+  const prof = (STATE && STATE.profiles || []).find(p => p.id === id);
+  if (prof) openNodeModal(prof);
+}
+async function submitNode() {
+  try {
+    if (nodeTab === 0) {
+      const r = await api('/api/nodes/import','POST',{ text: document.getElementById('impText').value });
+      render(r); closeModal('nodeModal'); toast(`已导入 ${r.addedCount} 个节点`);
+    } else {
+      const body = {
+        id: document.getElementById('nfId').value,
+        name: document.getElementById('nfName').value,
+        type: 'mirai',
+        server: document.getElementById('nfServer').value,
+        port: parseInt(document.getElementById('nfPort').value || '0', 10),
+        udpPort: parseInt(document.getElementById('nfUdpPort').value || '0', 10),
+        udpPorts: document.getElementById('nfUdpPorts').value,
+        transport: document.getElementById('nfTransport').value,
+        publicKey: document.getElementById('nfPk').value,
+        userId: document.getElementById('nfUid').value,
+        psk: document.getElementById('nfPsk').value,
+        obfsSeed: document.getElementById('nfSeed').value,
+        udpCc: document.getElementById('nfCc').value,
+        cipher: document.getElementById('nfCipher').value,
+      };
+      render(await api('/api/nodes/save','POST',body));
+      closeModal('nodeModal'); toast('节点配置已保存');
+    }
+  } catch(e) { toast(e.message); }
+}
+function switchSetTab(i) {
+  for (let k=0;k<4;k++) {
+    document.getElementById('stab'+k).className = k===i ? 'active' : '';
+    document.getElementById('spanel'+k).style.display = k===i ? 'block' : 'none';
+  }
+}
+function openSettings() {
+  if (!STATE) return;
+  const p = STATE.snapshot.prefs || {};
+  document.getElementById('sfPort').value = p.mixedPort || 17890;
+  document.getElementById('sfTheme').value = p.theme || 'emerald';
+  document.getElementById('sfLan').checked = !!p.allowLan;
+  document.getElementById('sfAutoUpd').checked = p.autoCheckUpdate !== false;
+  document.getElementById('sfTun').checked = p.tunEnable !== false;
+  document.getElementById('sfStack').value = p.tunStack || '';
+  document.getElementById('sfMtu').value = p.tunMtu || 0;
+  document.getElementById('sfDns').value = p.dnsMode || '';
+  document.getElementById('sfNoQuic').checked = !!p.disableQuic;
+  document.getElementById('sfProxyDom').value = (p.proxyDomains||[]).join('\n');
+  document.getElementById('sfDirectDom').value = (p.directDomains||[]).join('\n');
+  document.getElementById('sfBypass').value = (p.bypassCidrs||[]).join('\n');
+  document.getElementById('sfYaml').value = p.customYamlOverride || '';
+  document.getElementById('maintInfo').innerHTML =
+    `客户端版本：v${esc(STATE.clientVersion)}<br>TUN 权限：${STATE.hasTunPriv ? '已具备 (root/CAP_NET_ADMIN)' : '普通用户（仅本地混合代理端口）'}<br>Geo 规则状态：${STATE.snapshot.geoReady ? '官方 MetaCubeX/meta-rules-dat 已就绪' : '待同步'}<br>数据目录：${esc(STATE.dataDir)}`;
+  switchSetTab(0);
+  document.getElementById('setModal').classList.add('open');
+}
+function lines(id) { return document.getElementById(id).value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean); }
+async function savePrefs() {
+  const cur = (STATE && STATE.snapshot && STATE.snapshot.prefs) || {};
+  const body = {
+    ...cur,
+    mixedPort: parseInt(document.getElementById('sfPort').value || '17890', 10),
+    theme: document.getElementById('sfTheme').value,
+    allowLan: document.getElementById('sfLan').checked,
+    autoCheckUpdate: document.getElementById('sfAutoUpd').checked,
+    tunEnable: document.getElementById('sfTun').checked,
+    tunStack: document.getElementById('sfStack').value,
+    tunMtu: parseInt(document.getElementById('sfMtu').value || '0', 10),
+    dnsMode: document.getElementById('sfDns').value,
+    disableQuic: document.getElementById('sfNoQuic').checked,
+    proxyDomains: lines('sfProxyDom'),
+    directDomains: lines('sfDirectDom'),
+    bypassCidrs: lines('sfBypass'),
+    customYamlOverride: document.getElementById('sfYaml').value,
+  };
+  try { render(await api('/api/prefs','POST',body)); closeModal('setModal'); toast('设置已保存并热生效'); }
+  catch(e) { toast(e.message); }
+}
+async function updateGeo() {
+  toast('正在从官方 MetaCubeX/meta-rules-dat 更新 Geo 规则...');
+  try { render(await api('/api/geo/update','POST')); toast('官方 Geo 规则更新完成'); } catch(e) { toast(e.message); }
+}
+async function checkUpdate() {
+  toast('正在连接 GitHub 检测最新版本...');
+  try { const r = await api('/api/update/check','POST'); render(r); toast(r.snapshot.clientUpdateVer ? '发现新版本 ' + r.snapshot.clientUpdateVer : '当前已是最新版本'); }
+  catch(e) { toast(e.message); }
+}
+async function applyUpdate() {
+  try { await api('/api/update/apply','POST'); toast('正在替换为新版本并重启...'); } catch(e) { toast(e.message); }
+}
+async function resetStats() {
+  if (!confirm('确定清零本地累计流量统计吗？')) return;
+  try { render(await api('/api/stats/reset','POST')); toast('统计已清零'); } catch(e) { toast(e.message); }
+}
+function openLogs() { document.getElementById('logModal').classList.add('open'); loadLogs(); }
+async function loadLogs() {
+  try {
+    const lvl = document.getElementById('logLevel').value;
+    const r = await api('/api/logs?level=' + encodeURIComponent(lvl));
+    document.getElementById('logContent').textContent = r.content || '（暂无运行日志）';
+  } catch(e) { document.getElementById('logContent').textContent = e.message; }
+}
+async function clearLogs() { await api('/api/logs/clear','POST'); loadLogs(); }
+
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

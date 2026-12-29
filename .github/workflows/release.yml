@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.0; empty = auto snapshot)'
+        description: 'Release tag name (e.g. v1.0.6; empty = auto snapshot)'
         required: false
         default: ''
       mihomo_tag:
         description: 'Upstream MetaCubeX/mihomo tag to embed'
         required: false
-        default: 'v1.19.35'
+        default: 'v1.19.36'
 
 permissions:
   contents: write
@@ -22,7 +22,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      MIHOMO_TAG: ${{ inputs.mihomo_tag || 'v1.19.35' }}
+      MIHOMO_TAG: ${{ inputs.mihomo_tag || 'v1.19.36' }}
     steps:
       - name: Checkout mirai
         uses: actions/checkout@v4
@@ -44,19 +44,26 @@ jobs:
           cache: true
           cache-dependency-path: |
             mirai/go.sum
+            mirai/client/go.sum
+            mirai/client/app/go.sum
             mihomo/go.sum
 
-      - name: Run mirai unit tests (with -race)
-        working-directory: mirai
-        run: go test -race -timeout 120s -count=1 ./pkg/...
+      - name: Run mirai core & client tests (with -race)
+        run: |
+          (cd mirai && go test -race -timeout 120s -count=1 ./pkg/...)
+          (cd mirai/client && go test -race -timeout 120s -count=1 ./...)
 
       - name: Integrate mirai into mihomo & run E2E test
         run: |
           cp mirai/integrations/mihomo/adapter/outbound/mirai.go mihomo/adapter/outbound/
           cp mirai/integrations/mihomo/adapter/outbound/mirai_test.go mihomo/adapter/outbound/
-          git -C mihomo apply --ignore-whitespace ../mirai/integrations/mihomo/mihomo-v1.19.35-mirai.patch
+          git -C mihomo apply --ignore-whitespace ../mirai/integrations/mihomo/mihomo-v1.19.36-mirai.patch
           cd mihomo
-          go test -v -timeout 90s -count=1 -run TestMihomoMiraiDualStackEndToEnd ./adapter/outbound
+          go test -v -tags with_gvisor -timeout 90s -count=1 -run TestMihomoMiraiDualStackEndToEnd ./adapter/outbound
+
+      - name: Run client app tests (Linux Web/CLI & Android RPC)
+        working-directory: mirai/client/app
+        run: go test -v -count=1 ./cmd/mirai-linux ./cmd/mirai-android-core
 
       - name: Determine release tag
         id: rel
@@ -70,20 +77,82 @@ jobs:
             echo "tag=v0.0.0-$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cross-compile all platform binaries
+      - name: Cross-compile server, desktop & mihomo binaries
         env:
           MIHOMO_DIR: ${{ github.workspace }}/mihomo
           OUT_DIR: ${{ github.workspace }}/dist
           MIRAI_VERSION: ${{ steps.rel.outputs.tag }}
+          MIHOMO_TAG: ${{ env.MIHOMO_TAG }}
         run: bash mirai/scripts/build-release.sh
 
-      - name: Verify compiled Linux binaries
+      - name: Set up JDK 21 & Gradle 8.11.1 for Android
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Ensure Android SDK platform-36
         run: |
-          chmod +x dist/mirai-server-linux-amd64 dist/mirai-client-linux-amd64 dist/mihomo-mirai-linux-amd64
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMGR="$(command -v sdkmanager || find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n1)"
+          if [ -z "$SDKMGR" ]; then
+            echo "sdkmanager not found under ${SDK_ROOT}" >&2
+            exit 1
+          fi
+          yes | "$SDKMGR" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "$SDKMGR" --sdk_root="${SDK_ROOT}" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build Android embedded core (libmiraicore.so) & APK
+        env:
+          MIRAI_VERSION: ${{ steps.rel.outputs.tag }}
+          MIHOMO_TAG: ${{ env.MIHOMO_TAG }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          MIRAI_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          MIRAI_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          CLIENT_VER="${MIRAI_VERSION#v}"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          MIHOMO_VER="${MIHOMO_TAG}-mirai-${MIRAI_VERSION}"
+          JNI_DIR="${GITHUB_WORKSPACE}/mirai/client/android/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$JNI_DIR"
+          (
+            cd mirai/client/app
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags "with_gvisor,timetzdata" \
+              -ldflags="-s -w -X github.com/zsancc/mirai/client/internal/clientcore.ClientVersion=${CLIENT_VER} -X github.com/metacubex/mihomo/constant.Version=${MIHOMO_VER} -X github.com/metacubex/mihomo/constant.BuildTime=${BUILD_TIME}" \
+              -o "${JNI_DIR}/libmiraicore.so" ./cmd/mirai-android-core
+          )
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${MIRAI_KEYSTORE_PASS:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/mirai-release.jks"
+            export MIRAI_KEYSTORE="${RUNNER_TEMP}/mirai-release.jks"
+          fi
+          (
+            cd mirai/client/android
+            gradle :app:testDebugUnitTest :app:assembleRelease --no-daemon -PmiraiVersion="${CLIENT_VER}"
+          )
+          cp mirai/client/android/app/build/outputs/apk/release/app-release.apk dist/mirai-android-arm64.apk
+          "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --print-certs dist/mirai-android-arm64.apk
+
+      - name: Recompute SHA256SUMS.txt & verify compiled Linux binaries
+        run: |
+          (
+            cd dist
+            rm -f SHA256SUMS.txt
+            sha256sum mirai-* mihomo-* | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          )
+          chmod +x dist/mirai-server-linux-amd64 dist/mirai-client-linux-amd64 dist/mihomo-mirai-linux-amd64 dist/mirai-desktop-linux-amd64
           dist/mirai-server-linux-amd64 -version
           dist/mirai-client-linux-amd64 -version
+          dist/mirai-desktop-linux-amd64 -version
           dist/mirai-server-linux-amd64 -genkey >/dev/null
           dist/mihomo-mirai-linux-amd64 -v
+          bash -n mirai/scripts/install.sh
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -94,25 +163,31 @@ jobs:
           name: Mirai ${{ steps.rel.outputs.tag }} (mihomo ${{ env.MIHOMO_TAG }})
           generate_release_notes: true
           body: |
-            **v1.0.5 更新**
-            - 修复客户端 UDP 会话失联后长时间超时的问题：服务端重启、客户端休眠唤醒或 `auto` 模式下仅 UDP 被封时，不再持续复用已失联的旧会话，后台确认服务端可达后自动重建会话或回落 TCP，并及时释放卡在旧会话上的长连接与持续数据报映射；整个网络中断时仍保留原会话等待网络恢复。
-            - 修正客户端 `sendLoop` 中按字节轮转与失联检测的优先级，避免轮转无回包时遮蔽失联检测。
-            - Mihomo 适配器新增 `Debug` 级别的 UDP 失联与回落诊断日志（不含地址与密钥）。
-            - 配置、握手格式、拥塞控制与内存档位均沿用 v1.0.4，与 v1.0.3 / v1.0.4 互通；本次仅更新客户端逻辑，服务端也可同步更新。
+            **v1.0.6 更新**
+            - **开源跨平台客户端正式发布（Windows / Linux / Android）**：完全移除云控与账号体系，均直接内嵌 **Mihomo `${{ env.MIHOMO_TAG }}` + Mirai 双栈核心**，下载即用：
+              - **Windows 11 / 10 原生客户端**（`mirai-desktop-windows-{amd64,arm64}.exe`）：Win32 原生界面、5 套主题皮肤、系统托盘、TUN 透明代理、节点增删改与 `mirai://` 导入导出。
+              - **Linux 客户端**（`mirai-desktop-linux-{amd64,arm64}`）：零 CGO 纯静态单二进制，内置 5 套主题 Web 控制台与 `--headless` / `--connect` / `--import` 命令行模式。
+              - **Android 客户端**（`mirai-android-arm64.apk`）：Jetpack Compose + VpnService TUN + 下拉快捷磁贴 + 分应用绕过 VPN + 节点管理与 APK 更新。
+            - **标准 `mirai://` 分享链接**：支持单条/多行 `mirai://` 链接、Base64 订阅与标准 Mihomo YAML 节点导入，并支持导出 `mirai://` 链接。
+            - **直连开源更新与官方 Geo 规则**：客户端更新直连 GitHub Releases (`zsancc/mirai`) 并核对 `SHA256SUMS.txt`；Geo 规则直连官方 `MetaCubeX/meta-rules-dat`（含首次无 Geo 降级连通后后台自动补拉热重载）。
+            - **服务端一键安装与 `mirai` 管理工具**（`scripts/install.sh`）：一键安装 `mirai-server`、自动生成密钥与配置、输出 `mirai://` 链接、注册 systemd/OpenRC 服务并安装 `/usr/local/bin/mirai` 交互式管理面板。
+            - **升级内置 Mihomo 内核至 `${{ env.MIHOMO_TAG }}`**。
 
-            **升级提醒**　从 v1.0.3 起，UDP 握手使用版本 2，无法与 v1.0.2 及更早版本的 UDP 握手互通。请同步升级服务端和客户端（含内嵌 Mirai 的 Mihomo）。TCP 协议格式保持不变。
+            **兼容性说明**：Mirai 协议与 v1.0.3 ~ v1.0.5 完全互通（v1.0.2 及更早版本 UDP 握手已不兼容）。
 
             ### 产物说明
-            - **服务端（纯静态零依赖，原生兼容 Alpine / Debian / Ubuntu / Docker / LXC / OpenWrt，内置 `Mirai-CC` UDP 流控与 64MB~64GB 自动内存自适应）**：
+            - **开箱即用图形客户端（内置 Mihomo `${{ env.MIHOMO_TAG }}` + Mirai）**：
+              - Windows：`mirai-desktop-windows-amd64.exe` / `arm64.exe`
+              - Linux：`mirai-desktop-linux-amd64` / `arm64`
+              - Android：`mirai-android-arm64.apk`
+            - **服务端（纯静态零依赖，支持一键脚本 `scripts/install.sh`）**：
               - `mirai-server-linux-amd64` / `arm64` / `armv7` / `386`
-            - **内嵌 `mirai` 的 `mihomo` 客户端（基于 `${{ env.MIHOMO_TAG }}`，启用 `with_gvisor` TUN 支持）**：
-              - `mihomo-mirai-windows-amd64.exe` / `arm64.exe`
-              - `mihomo-mirai-linux-amd64` / `arm64`
-              - `mihomo-mirai-darwin-amd64` / `arm64`
-            - **独立轻量 SOCKS5 客户端**：
+            - **内嵌 `mirai` 的 `mihomo` 独立核心（`${{ env.MIHOMO_TAG }}`，含 `with_gvisor` TUN）**：
+              - `mihomo-mirai-{windows,linux,darwin}-{amd64,arm64}`
+            - **极简独立 SOCKS5 客户端**：
               - `mirai-client-{windows,linux,darwin}-{amd64,arm64}`
             - **完整性校验**：`SHA256SUMS.txt`
 
-            详细部署与配置教程见 [README.md](https://github.com/zsancc/mirai/blob/main/README.md)。
+            详细下载、客户端使用与服务端一键部署见 [README.md](https://github.com/zsancc/mirai/blob/main/README.md)。
           files: |
             dist/*

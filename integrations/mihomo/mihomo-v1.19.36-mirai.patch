@@ -1,5 +1,5 @@
 diff --git a/adapter/parser.go b/adapter/parser.go
-index 065bcc2..dd1ec2f 100644
+index 406c8d8..57b38fc 100644
 --- a/adapter/parser.go
 +++ b/adapter/parser.go
 @@ -167,6 +167,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
@@ -17,7 +17,7 @@ index 065bcc2..dd1ec2f 100644
  		anytlsOption := &outbound.AnyTLSOption{BasicOption: basicOption}
  		err = decoder.Decode(mapping, anytlsOption)
 diff --git a/constant/adapters.go b/constant/adapters.go
-index 9b0b70c..e670c42 100644
+index 1741b19..044741d 100644
 --- a/constant/adapters.go
 +++ b/constant/adapters.go
 @@ -45,6 +45,7 @@ const (
@@ -28,7 +28,7 @@ index 9b0b70c..e670c42 100644
  	AnyTLS
  	Sudoku
  	Masque
-@@ -222,6 +223,8 @@ func (at AdapterType) String() string {
+@@ -223,6 +224,8 @@ func (at AdapterType) String() string {
  		return "Ssh"
  	case Mieru:
  		return "Mieru"
@@ -38,7 +38,7 @@ index 9b0b70c..e670c42 100644
  		return "AnyTLS"
  	case Sudoku:
 diff --git a/go.mod b/go.mod
-index 7784e96..2bdf9c2 100644
+index fe47aea..a4c161e 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -1,6 +1,6 @@
@@ -52,12 +52,12 @@ index 7784e96..2bdf9c2 100644
 @@ -8,6 +8,7 @@ require (
  	github.com/dlclark/regexp2 v1.12.0
  	github.com/easytier/easytier/easytier-go v0.0.0-20261111015056-2abb1676b475
- 	github.com/enfein/mieru/v3 v3.40.0
+ 	github.com/enfein/mieru/v3 v3.41.0
 +	github.com/zsancc/mirai v0.0.0
  	github.com/gobwas/ws v1.4.0
  	github.com/gofrs/uuid/v5 v5.4.0
  	github.com/golang/snappy v1.0.0
-@@ -149,3 +150,5 @@ require (
+@@ -157,3 +158,5 @@ require (
  
  // for https://github.com/golang/protobuf/issues/1704
  replace google.golang.org/protobuf => github.com/metacubex/protobuf-go v0.0.0-20260306035419-7ceee0674686

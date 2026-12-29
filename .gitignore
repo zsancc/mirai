@@ -1,6 +1,9 @@
 # 构建产物与临时文件
 /dist/
 *.exe
+*.so
+*.apk
+*.syso
 *.test
 *.out
 *.prof
@@ -9,6 +12,13 @@
 /mirai-client
 /mirai-server-*
 /mirai-client-*
+
+# Android 构建与本地环境文件
+client/android/local.properties
+client/android/.gradle/
+client/android/build/
+client/android/app/build/
+client/android/app/src/main/jniLibs/
 
 # 内核模块构建产物
 kernel/tcp_mirai/*.ko
