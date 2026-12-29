@@ -2,8 +2,12 @@ package outbound_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
 	"time"
@@ -13,6 +17,96 @@ import (
 	mcrypto "github.com/zsancc/mirai/pkg/crypto"
 	miraiserver "github.com/zsancc/mirai/pkg/server"
 )
+
+// 只中断 UDP，保留同一台服务端的 TCP，并通过真实的 Mihomo 测速接口验证恢复。
+func TestMihomoMiraiDualStackEndToEndAfterUDPOutage(t *testing.T) {
+	priv, pub, err := mcrypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	psk, err := mcrypto.GeneratePSK()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := miraiserver.New(miraiserver.Config{
+		PrivateKeyHex: mcrypto.EncodeKeyHex(priv), PublicKeyHex: mcrypto.EncodeKeyHex(pub),
+		Users: []miraiserver.UserConfig{{ID: "test", PSK: mcrypto.EncodeKeyHex(psk)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	go func() { _ = srv.Serve(tcp) }()
+	udp, err := srv.ServeUDPAddr("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+	var proxies []C.Proxy
+	for i, mode := range []string{"auto", "auto", "auto", "auto", "tcp"} {
+		p, err := adapter.ParseProxy(map[string]any{
+			"name": fmt.Sprintf("test-%d", i), "type": "mirai", "server": "127.0.0.1",
+			"port": tcp.Addr().(*net.TCPAddr).Port, "udp-port": udp[0].LocalAddr().(*net.UDPAddr).Port,
+			"transport": mode, "public-key": mcrypto.EncodeKeyHex(pub), "user-id": "test",
+			"psk": mcrypto.EncodeKeyHex(psk),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		proxies = append(proxies, p)
+	}
+	check := func(phase string, expectTimeout bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		results := make(chan error, len(proxies))
+		for i, p := range proxies {
+			go func() {
+				delay, err := p.URLTest(ctx, origin.URL, nil)
+				if expectTimeout && i < 4 {
+					if !errors.Is(err, context.DeadlineExceeded) {
+						results <- fmt.Errorf("%s: expected timeout for %d, got %v", phase, i, err)
+						return
+					}
+				} else if err != nil || delay == 0 {
+					results <- fmt.Errorf("%s: proxy %d delay=%d err=%v", phase, i, delay, err)
+					return
+				}
+				results <- nil
+			}()
+		}
+		for range proxies {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+		t.Logf("%s: all four auto adapters and the TCP control matched expectations", phase)
+	}
+	check("warm", false)
+	addr := udp[0].LocalAddr().String()
+	if err := udp[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	sink, err := net.ListenPacket("udp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	check("UDP outage", true)
+	check("TCP fallback", false)
+}
 
 func TestMihomoMiraiDualStackEndToEnd(t *testing.T) {
 	// 1. 启动本地 TCP 回显靶机与 UDP 回显靶机

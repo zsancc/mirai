@@ -50,7 +50,9 @@ type udpClientManager struct {
 
 	mu              sync.Mutex
 	sess            *udpproto.Session
-	dialing         chan struct{} // 避免并发请求同时发起多个重复 UDP 握手
+	draining        map[*udpproto.Session]time.Time // 已被替换的旧会话 → 退役时刻
+	dialing         chan struct{}                   // 避免并发请求同时发起多个重复 UDP 握手
+	recovering      bool                            // 后台失联恢复单飞
 	udpBlockedUntil time.Time
 	closed          bool
 }
@@ -114,102 +116,165 @@ func (m *udpClientManager) buildDialOpts(earlyTarget *protocol.Address, earlyDat
 		ResolveAddr:         c.resolveUDPAddr,
 		EarlyTarget:         earlyTarget,
 		EarlyData:           earlyData,
+		OnUnresponsive:      m.onUnresponsive,
 	}
 }
 
-// dialStream 在已有活跃 UDP 会话上 0 握手开流；若尚无会话则用 0-RTT 首流一次性建连！
+// UDPDialEvent 描述一次异常拨号或恢复尝试。Fallback 只表示进入回落冷却期，
+// 不表示后续 TCP 拨号已成功。
+type UDPDialEvent struct {
+	AfterSilence bool
+	Connected    bool
+	Canceled     bool
+	Fallback     bool
+	Elapsed      time.Duration
+}
+
+// track 在会话建成时登记一次，会话关闭后从当前与退役集合中移除。
+func (m *udpClientManager) track(s *udpproto.Session) {
+	go func() {
+		<-s.Done()
+		m.mu.Lock()
+		if m.sess == s {
+			m.sess = nil
+		}
+		delete(m.draining, s)
+		m.mu.Unlock()
+	}()
+}
+
+// retireLocked 让新请求改用新会话。旧会话暂不关闭：整个网络中断时它可能自行恢复；
+// 一旦同一服务端被其他路径证明可达而它仍无回包，由 settle 关闭（见下）。
+func (m *udpClientManager) retireLocked(s *udpproto.Session) {
+	m.sess = nil
+	if m.draining == nil {
+		m.draining = make(map[*udpproto.Session]time.Time)
+	}
+	m.draining[s] = time.Now()
+}
+
+// reinstateLocked 在当前没有会话时，重新启用退役后又收到回包的旧会话，避免短暂断网后多做一次握手。
+func (m *udpClientManager) reinstateLocked() *udpproto.Session {
+	for s, retiredAt := range m.draining {
+		if !s.IsClosed() && !s.Unresponsive() && s.LastRecv().After(retiredAt) {
+			delete(m.draining, s)
+			m.sess = s
+			return s
+		}
+	}
+	return nil
+}
+
+// settle 关闭在 evidence 时刻之前就已失联、之后仍无任何回包的旧会话。
+// evidence 是同一服务端可达的证明时刻（新会话握手完成、当前会话收包或 TCP 连通）。
+// 关闭会让旧会话上的流和数据报立即报错，调用方（如 Mihomo）随即重连到新会话或 TCP，
+// 而不是一直等到 2*IdleTimeout 的失联回收。
+func (m *udpClientManager) settle(evidence time.Time) {
+	m.mu.Lock()
+	var dead []*udpproto.Session
+	for s := range m.draining {
+		if s.Unresponsive() && s.SilentSince().Before(evidence) {
+			delete(m.draining, s)
+			dead = append(dead, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range dead {
+		_ = s.Close()
+	}
+}
+
+func (m *udpClientManager) hasUnresponsiveDraining() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for s := range m.draining {
+		if s.Unresponsive() {
+			return true
+		}
+	}
+	return false
+}
+
+// settleViaTCP 供 auto 模式在 UDP 不可用时使用：仅当服务端 TCP 能连通，才说明是 UDP 单独失效，
+// 关闭失联的旧 UDP 会话让应用改走 TCP；整个网络中断时 TCP 也连不上，旧会话保留等待恢复。
+func (m *udpClientManager) settleViaTCP(ctx context.Context) {
+	if m.client.serverAddr == "" || !m.hasUnresponsiveDraining() {
+		return
+	}
+	conn, err := m.client.dialRawTCP(ctx)
+	if err != nil {
+		return
+	}
+	_ = conn.Close()
+	m.settle(time.Now())
+}
+
+// onUnresponsive 由会话在确认失联时异步调用（同一轮失联按退避重复）。
+// 后台走与请求相同的 acquire 建连和冷却逻辑，无需等待新请求触发，
+// 也能让只剩旧流和持续数据报的场景及时恢复。
+func (m *udpClientManager) onUnresponsive(s *udpproto.Session) {
+	m.mu.Lock()
+	_, retired := m.draining[s]
+	if m.closed || m.recovering || (m.sess != s && !retired) {
+		m.mu.Unlock()
+		return
+	}
+	m.recovering = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.recovering = false
+		m.mu.Unlock()
+	}()
+
+	auto := m.client.transport == TransportAuto
+	timeout := m.client.hsTimeout
+	if auto && timeout > defaultAutoUDPHandshakeTTL {
+		timeout = defaultAutoUDPHandshakeTTL
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Second)
+	defer cancel()
+	if _, _, err := m.acquire(ctx, nil, auto); err != nil && auto && !errors.Is(err, net.ErrClosed) {
+		tctx, tcancel := context.WithTimeout(context.Background(), timeout)
+		defer tcancel()
+		m.settleViaTCP(tctx)
+	}
+}
+
 func (m *udpClientManager) dialStream(ctx context.Context, target protocol.Address, autoMode bool) (*udpproto.Stream, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	for {
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return nil, net.ErrClosed
+		sess, early, err := m.acquire(ctx, &target, autoMode)
+		if err != nil || early != nil {
+			return early, err
 		}
-		if autoMode && time.Now().Before(m.udpBlockedUntil) {
-			m.mu.Unlock()
-			return nil, errUDPAutoBlocked
+		st, err := sess.OpenStream(target)
+		if !errors.Is(err, udpproto.ErrSessionClosed) {
+			return st, err
 		}
-		if m.sess != nil && !m.sess.IsClosed() {
-			s := m.sess
-			m.mu.Unlock()
-			st, err := s.OpenStream(target)
-			if err == nil {
-				return st, nil
-			}
-			// 会话刚好关闭，清理后重试新建
-			m.mu.Lock()
-			if m.sess == s {
-				m.sess = nil
-			}
-			m.mu.Unlock()
-			continue
-		}
-		if m.dialing != nil {
-			waitCh := m.dialing
-			m.mu.Unlock()
-			select {
-			case <-waitCh:
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		// 当前协程抢到建连权：携带 EarlyTarget 真 0-RTT 打开首流！
-		waitCh := make(chan struct{})
-		m.dialing = waitCh
-		m.mu.Unlock()
-
-		sess, earlySt, err := udpproto.DialSession(ctx, m.buildDialOpts(&target, nil, autoMode))
-
-		m.mu.Lock()
-		m.dialing = nil
-		if err == nil {
-			if m.closed {
-				m.mu.Unlock()
-				close(waitCh)
-				_ = sess.Close()
-				return nil, net.ErrClosed
-			}
-			m.sess = sess
-		} else if autoMode && ctx.Err() == nil && m.client.serverAddr != "" {
-			// 在唤醒并发等待协程前立刻持锁写入冷却标记，避免其他并发请求白等第二轮 2.5s UDP 超时
-			m.markUDPBlockedLocked()
-		}
-		m.mu.Unlock()
-		close(waitCh)
-
-		if err != nil {
-			return nil, err
-		}
-		if earlySt != nil {
-			return earlySt, nil
-		}
-		return sess.OpenStream(target)
+		// 仅当会话恰好关闭、开流帧尚未入队时才重试。
 	}
 }
 
-// getOrDialSession 获取或新建活跃 UDP 会话（供原生 Datagram 通道使用）。
 func (m *udpClientManager) getOrDialSession(ctx context.Context, autoMode bool) (*udpproto.Session, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+	sess, _, err := m.acquire(ctx, nil, autoMode)
+	return sess, err
+}
+
+// acquire 让流和数据报共用同一次建连、失联判断和冷却决策。
+// 仅建连者携带自己的首流，等待者在建成的会话上分别开流。
+func (m *udpClientManager) acquire(ctx context.Context, target *protocol.Address, autoMode bool) (*udpproto.Session, *udpproto.Stream, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()
-			return nil, net.ErrClosed
+			return nil, nil, net.ErrClosed
 		}
 		if autoMode && time.Now().Before(m.udpBlockedUntil) {
 			m.mu.Unlock()
-			return nil, errUDPAutoBlocked
-		}
-		if m.sess != nil && !m.sess.IsClosed() {
-			s := m.sess
-			m.mu.Unlock()
-			return s, nil
+			return nil, nil, errUDPAutoBlocked
 		}
 		if m.dialing != nil {
 			waitCh := m.dialing
@@ -218,36 +283,72 @@ func (m *udpClientManager) getOrDialSession(ctx context.Context, autoMode bool) 
 			case <-waitCh:
 				continue
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, nil, ctx.Err()
 			}
+		}
+		var event UDPDialEvent
+		if s := m.sess; s != nil && !s.IsClosed() {
+			if !s.Unresponsive() {
+				needSettle := len(m.draining) > 0
+				m.mu.Unlock()
+				if needSettle {
+					m.settle(s.LastRecv())
+				}
+				return s, nil, nil
+			}
+			m.retireLocked(s)
+			event.AfterSilence = true
+		}
+		if s := m.reinstateLocked(); s != nil {
+			needSettle := len(m.draining) > 0
+			m.mu.Unlock()
+			if needSettle {
+				m.settle(s.LastRecv())
+			}
+			return s, nil, nil
 		}
 		waitCh := make(chan struct{})
 		m.dialing = waitCh
 		m.mu.Unlock()
 
-		sess, _, err := udpproto.DialSession(ctx, m.buildDialOpts(nil, nil, autoMode))
-
+		start := time.Now()
+		sess, early, err := udpproto.DialSession(ctx, m.buildDialOpts(target, nil, autoMode))
+		event.Elapsed = time.Since(start)
 		m.mu.Lock()
 		m.dialing = nil
-		if err == nil {
-			if m.closed {
-				m.mu.Unlock()
-				close(waitCh)
+		if m.closed {
+			m.mu.Unlock()
+			close(waitCh)
+			if sess != nil {
 				_ = sess.Close()
-				return nil, net.ErrClosed
 			}
+			return nil, nil, net.ErrClosed
+		}
+		var connectedAt time.Time
+		needSettle := false
+		if err == nil {
 			m.sess = sess
-		} else if autoMode && ctx.Err() == nil && m.client.serverAddr != "" {
-			// 在唤醒并发等待协程前立刻持锁写入冷却标记，避免其他并发请求白等第二轮 2.5s UDP 超时
+			m.track(sess)
+			event.Connected = true
+			connectedAt = time.Now()
+			needSettle = len(m.draining) > 0
+		} else if ctx.Err() != nil {
+			event.Canceled = true
+		} else if autoMode && m.client.serverAddr != "" {
+			// 先记下冷却再唤醒等待者，避免并发请求重复等握手超时。
 			m.markUDPBlockedLocked()
+			event.Fallback = true
 		}
 		m.mu.Unlock()
 		close(waitCh)
-
-		if err != nil {
-			return nil, err
+		if needSettle {
+			// 新会话握手成功即证明同一服务端 UDP 可达，仍无回包的旧会话可判定已被对端遗忘。
+			m.settle(connectedAt)
 		}
-		return sess, nil
+		if cb := m.client.onUDPDial; cb != nil && (event.AfterSilence || err != nil) {
+			cb(event)
+		}
+		return sess, early, err
 	}
 }
 
@@ -265,7 +366,12 @@ func (m *udpClientManager) Close() {
 	m.closed = true
 	s := m.sess
 	m.sess = nil
+	draining := m.draining
+	m.draining = nil
 	m.mu.Unlock()
+	for old := range draining {
+		_ = old.Close()
+	}
 	if s != nil {
 		_ = s.Close()
 	}

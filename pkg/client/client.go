@@ -58,6 +58,8 @@ type Config struct {
 	PacketDialer           func(ctx context.Context, network string, remote netip.AddrPort) (net.PacketConn, error) `json:"-" yaml:"-"`
 	ResolveUDPAddr         func(ctx context.Context, addr string) (netip.AddrPort, error)                       `json:"-" yaml:"-"`
 	HandshakeTimeout       time.Duration                                                                        `json:"-" yaml:"-"`
+	// OnUDPDial 仅在握手失败或持续无回包后重建时调用，事件不含节点地址和原始错误。
+	OnUDPDial func(UDPDialEvent) `json:"-" yaml:"-"`
 }
 
 // Client 为可直接嵌入 mihomo 内核的轻量纯 Go 双栈客户端实例。
@@ -77,6 +79,7 @@ type Client struct {
 	packetDialer        func(ctx context.Context, network string, remote netip.AddrPort) (net.PacketConn, error)
 	resolveUDPAddr      func(ctx context.Context, addr string) (netip.AddrPort, error)
 	hsTimeout           time.Duration
+	onUDPDial           func(UDPDialEvent)
 	enable0RTT          bool
 	enableIdlePool      bool
 	pool                *protocol.IdlePool
@@ -195,6 +198,7 @@ func New(cfg Config) (*Client, error) {
 		packetDialer:        cfg.PacketDialer,
 		resolveUDPAddr:      cfg.ResolveUDPAddr,
 		hsTimeout:           hsTimeout,
+		onUDPDial:           cfg.OnUDPDial,
 		enable0RTT:          !cfg.Disable0RTT,
 		enableIdlePool:      cfg.EnableIdlePool,
 		udpCCMode:           parseClientUDPCC(cfg.UDPCCMode),

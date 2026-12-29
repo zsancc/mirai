@@ -7,11 +7,13 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
 
 	miraiclient "github.com/zsancc/mirai/pkg/client"
 )
@@ -65,6 +67,9 @@ type MiraiOption struct {
 	MemoryLimitMB         int    `proxy:"memory-limit-mb,omitempty"`          // 显式指定内存档位 MB (0=自动)
 	HandshakeTimeoutSec   int    `proxy:"handshake-timeout,omitempty"`        // 握手超时秒数 (0=默认)
 }
+
+// 仅用于本进程内关联异常日志，不记录节点名、地址、密钥或原始错误。
+var miraiInstance atomic.Uint64
 
 func NewMirai(option MiraiOption) (*Mirai, error) {
 	if option.Server == "" {
@@ -140,6 +145,7 @@ func NewMirai(option MiraiOption) (*Mirai, error) {
 		hsTimeout = time.Duration(option.HandshakeTimeoutSec) * time.Second
 	}
 
+	instance := miraiInstance.Add(1)
 	cliCfg := miraiclient.Config{
 		ServerAddr:            serverAddr,
 		UDPServerAddr:         udpServerAddr,
@@ -171,6 +177,10 @@ func NewMirai(option MiraiOption) (*Mirai, error) {
 		UDPFallbackTTLSec:     option.UDPFallbackTTLSec,
 		MemoryLimitMB:         option.MemoryLimitMB,
 		HandshakeTimeout:      hsTimeout,
+		OnUDPDial: func(e miraiclient.UDPDialEvent) {
+			log.Debugln("[Mirai] instance=%d transport=%s after_silence=%t udp_connected=%t canceled=%t tcp_cooldown=%t dial_ms=%d",
+				instance, transport, e.AfterSilence, e.Connected, e.Canceled, e.Fallback, e.Elapsed.Milliseconds())
+		},
 		// 统一接入 mihomo Dialer / PacketDialer / ProxyServerHostResolver，
 		// 自动兼容 TUN 防死循环、interface-name、routing-mark、dialer-proxy 与 Android VPN protect！
 		Dialer: outbound.dialer,

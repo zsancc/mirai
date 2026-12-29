@@ -74,6 +74,10 @@ type SessionConfig struct {
 	OnRateLimit      func(int)
 	OnRateLimitDelay func(int) time.Duration
 	OnClose          func(connID uint64)
+
+	// OnUnresponsive 仅客户端使用：会话确认有发无收后异步通知持有者，
+	// 同一轮失联按 0/5/10/20/30s 退避重复通知，收到任何合法回包即复位。
+	OnUnresponsive func(*Session)
 }
 
 // initialWindows 统一握手通告与本端接收限制。会话缩窗只影响后续额度，不能撤销已通告的偏移。
@@ -228,6 +232,9 @@ type Session struct {
 	sockBytes          atomic.Uint64
 	rotateThreshold    atomic.Uint64
 	blackholeProbeSent atomic.Bool
+	recoveryStartedAt  atomic.Int64 // 本轮连续无回包时第一次尝试切口的时间，后续重试不顺延
+	unrespNotifiedAt   atomic.Int64 // 本轮失联最近一次通知持有者的时间（收到回包清零）
+	unrespNotifies     atomic.Int32 // 本轮失联已通知次数，用于退避
 	migMu              sync.Mutex
 	migSeq             uint64
 	migInProgress      bool
@@ -435,6 +442,70 @@ func (s *Session) wakeTx() {
 }
 
 func (s *Session) IsClosed() bool { return s.closed.Load() }
+
+// Done 在会话开始关闭时通知持有者停止跟踪该会话。
+func (s *Session) Done() <-chan struct{} { return s.done }
+
+// silentSinceNs 返回本轮有发无收的起点（UnixNano），未处于失联状态时返回 0。
+func (s *Session) silentSinceNs() int64 {
+	if !s.isClient {
+		return 0
+	}
+	start := s.recoveryStartedAt.Load()
+	if !s.cfg.EnablePortRotate {
+		// 禁用切口时，首个待确认包的计时不会被切口重置。
+		start = s.unackedOutSince.Load()
+	}
+	if start == 0 || s.lastRecvAt.Load() >= start {
+		return 0
+	}
+	return start
+}
+
+// SilentSince 返回本轮有发无收的起点；会话未处于失联状态时返回零值。
+// 持有者据此判断“旧会话失联之后，同一服务端是否已被其他路径证明可达”。
+func (s *Session) SilentSince() time.Time {
+	if ns := s.silentSinceNs(); ns != 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
+}
+
+// LastRecv 返回最近一次收到合法回包的时间。
+func (s *Session) LastRecv() time.Time { return time.Unix(0, s.lastRecvAt.Load()) }
+
+// Unresponsive 报告会话是否已确认有发无收：首个待确认包发出后经过黑洞判定与切口重试的完整等待窗口仍无任何回包。
+func (s *Session) Unresponsive() bool {
+	start := s.silentSinceNs()
+	if start == 0 {
+		return false
+	}
+	grace := max(s.cfg.BlackholeTimeout, 2*s.rttStats.PTO())
+	if !s.cfg.EnablePortRotate {
+		grace += s.cfg.BlackholeTimeout
+	}
+	return time.Now().UnixNano()-start >= int64(grace) && s.lastRecvAt.Load() < start
+}
+
+// notifyIfUnresponsive 在确认失联时异步通知持有者，同一轮失联按退避间隔重复。
+func (s *Session) notifyIfUnresponsive(nowNs int64) {
+	if !s.Unresponsive() {
+		return
+	}
+	last := s.unrespNotifiedAt.Load()
+	if last != 0 {
+		n := max(min(s.unrespNotifies.Load(), 4), 1) // 与收包复位并发时次数可能已清零
+		backoff := min(5*time.Second<<(n-1), 30*time.Second)
+		if nowNs-last < int64(backoff) {
+			return
+		}
+	}
+	if !s.unrespNotifiedAt.CompareAndSwap(last, nowNs) {
+		return
+	}
+	s.unrespNotifies.Add(1)
+	go s.cfg.OnUnresponsive(s)
+}
 
 // Close 优雅关闭会话，发送尽力而为的 CloseFrame 并释放全部流与资源。
 func (s *Session) Close() error {
@@ -858,6 +929,10 @@ func (s *Session) HandleRawPacketBatchItem(raw []byte, from netip.AddrPort, recv
 	s.lastRecvAt.Store(nowNs)
 	s.unackedOutSince.Store(0)
 	s.blackholeProbeSent.Store(false)
+	if s.unrespNotifiedAt.Load() != 0 {
+		s.unrespNotifies.Store(0)
+		s.unrespNotifiedAt.Store(0)
+	}
 	s.statPktsRecv.Add(1)
 	s.statBytesRecv.Add(uint64(len(raw)))
 	s.sockBytes.Add(uint64(len(raw)))
@@ -1315,20 +1390,28 @@ func (s *Session) sendLoop() {
 			lastRecv := s.lastRecvAt.Load()
 			sinceRecv := nowNs - lastRecv
 			outSince := s.unackedOutSince.Load()
-			if s.sockBytes.Load() >= s.rotateThreshold.Load() {
-				_ = s.startMigration(false)
-			} else if outSince > 0 &&
+			// 有发无收优先于按字节轮转，否则轮转等不到确认时会一直遮住失联检测。
+			if outSince > 0 &&
 				nowNs-outSince >= int64(s.cfg.BlackholeTimeout) &&
 				sinceRecv >= int64(s.cfg.BlackholeTimeout) {
 				// 必须确认本轮首个待确认包（或下行黑洞探针 PING）发出后已等待至少 BlackholeTimeout 仍无任何回包，
 				// 既杜绝「静默 >1.5s 后刚发新请求就被 1ms 内误判黑洞」，又不会被低 RTT 下的 PTO 重传刷新计时器导致真黑洞漏判！
-				s.unackedOutSince.Store(0)
-				s.blackholeProbeSent.Store(false)
-				// 仅当本次发包前确实已静默较长时间（>=8s）才判定是 NAT 老化引发的黑洞并收缩保活
-				if silentBeforeSend := outSince - lastRecv; silentBeforeSend >= int64(8*time.Second) {
-					s.adaptKeepAliveOnBlackhole(time.Duration(silentBeforeSend))
+				if s.recoveryStartedAt.Load() <= lastRecv {
+					s.recoveryStartedAt.Store(nowNs)
 				}
-				_ = s.startMigration(true)
+				// 在途轮转结束前保留待确认计时，收到回包时由收包路径取消。
+				s.migMu.Lock()
+				busy := s.migInProgress
+				s.migMu.Unlock()
+				if !busy && s.unackedOutSince.CompareAndSwap(outSince, 0) {
+					s.blackholeProbeSent.Store(false)
+					if silentBeforeSend := outSince - lastRecv; silentBeforeSend >= int64(8*time.Second) {
+						s.adaptKeepAliveOnBlackhole(time.Duration(silentBeforeSend))
+					}
+					_ = s.startMigration(true)
+				}
+			} else if s.sockBytes.Load() >= s.rotateThreshold.Load() {
+				_ = s.startMigration(false)
 			} else if s.ActiveStreamCount() > 0 &&
 				outSince == 0 &&
 				sinceRecv >= int64(s.cfg.BlackholeTimeout/2) &&
@@ -1339,6 +1422,11 @@ func (s *Session) sendLoop() {
 					needBlackholeProbe = true
 				}
 			}
+		}
+
+		// 2b. 客户端：确认失联后通知持有者重建并清理旧会话（仅在已静默超过黑洞阈值时检查）
+		if s.isClient && s.cfg.OnUnresponsive != nil && nowNs-s.lastRecvAt.Load() >= int64(s.cfg.BlackholeTimeout) {
+			s.notifyIfUnresponsive(nowNs)
 		}
 
 		// 3. 检测时间判丢与 PTO 尾包重传

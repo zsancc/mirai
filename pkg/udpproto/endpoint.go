@@ -489,6 +489,7 @@ type DialOptions struct {
 	ResolveAddr         func(ctx context.Context, addr string) (netip.AddrPort, error)                           // 可选自定义 DNS 解析（供 mihomo ProxyServerHostResolver 防 DNS 回环使用）
 	EarlyTarget         *protocol.Address                                                                        // 若非 nil，首条流随 ClientHello 真 0-RTT 捎带发出！
 	EarlyData           []byte
+	OnUnresponsive      func(*Session) // 可选：会话确认有发无收时通知持有者（见 SessionConfig.OnUnresponsive）
 }
 
 func resolveUDPTarget(ctx context.Context, addr string, resolver func(context.Context, string) (netip.AddrPort, error)) (netip.AddrPort, error) {
@@ -716,6 +717,7 @@ func DialSession(ctx context.Context, opts DialOptions) (*Session, *Stream, erro
 		ServerHopAddrs:        hopAPs,
 		ListenUDP:             opts.ListenUDP,
 		Profile:               profile,
+		OnUnresponsive:        opts.OnUnresponsive,
 	}
 
 	sess := newSession(shRes.ConnID, opts.UserID, true, psock, remoteAP, shRes.SendCipher, shRes.RecvCipher, sessCfg)
