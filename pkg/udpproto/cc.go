@@ -2,6 +2,7 @@ package udpproto
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"time"
 )
@@ -15,15 +16,25 @@ const (
 
 // RTTStats 维护抗伪低跳变的精确往返时延估算（移植 tcp_mirai v2.2 三样本滤波思想）。
 type RTTStats struct {
-	mu           sync.RWMutex
-	hasSample    bool
-	latestRTT    time.Duration
-	srtt         time.Duration
-	rttvar       time.Duration
-	minRTT       time.Duration
-	minRTTAt     int64
-	lowCandidate time.Duration
-	lowCandCnt   int
+	mu            sync.RWMutex
+	hasSample     bool
+	managedMinRTT bool // 由 MiraiCC 托管空闲刷新与按需 ProbeRTT 时，关闭满载 115% 盲目漂移
+	latestRTT     time.Duration
+	sampledAt     int64
+	sampleSeq     uint64
+	srtt          time.Duration
+	rttvar        time.Duration
+	minRTT        time.Duration
+	minRTTAt      int64
+	lowCandidate  time.Duration
+	lowCandCnt    int
+}
+
+// SetManagedMinRTT 切换是否由拥塞控制器的空闲刷新与按需 ProbeRTT 统一管理 minRTT 过期刷新。
+func (r *RTTStats) SetManagedMinRTT(v bool) {
+	r.mu.Lock()
+	r.managedMinRTT = v
+	r.mu.Unlock()
 }
 
 func NewRTTStats() *RTTStats {
@@ -41,6 +52,8 @@ func (r *RTTStats) Update(sample time.Duration, ackDelay time.Duration, nowNs in
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.sampleSeq++
+	r.sampledAt = nowNs
 	if !r.hasSample {
 		r.hasSample = true
 		r.latestRTT = sample
@@ -61,7 +74,7 @@ func (r *RTTStats) Update(sample time.Duration, ackDelay time.Duration, nowNs in
 	// 3 样本抗伪低 RTT 滤波（防止偶发异常低样本把 minRTT 锁死）
 	if adj < r.minRTT {
 		// 小幅下降直接采信；大幅突降超过 25% 需连续 3 样本确认
-		if adj*4 >= r.minRTT*3 || nowNs-r.minRTTAt > int64(10*time.Second) {
+		if adj*4 >= r.minRTT*3 || (!r.managedMinRTT && nowNs-r.minRTTAt > int64(10*time.Second)) {
 			r.minRTT = adj
 			r.minRTTAt = nowNs
 			r.lowCandCnt = 0
@@ -78,8 +91,8 @@ func (r *RTTStats) Update(sample time.Duration, ackDelay time.Duration, nowNs in
 		}
 	} else {
 		r.lowCandCnt = 0
-		// 10 秒窗口刷新防止陈旧 minRTT 永不更新（兼容跨国路由漂移如 160ms <-> 304ms）
-		if nowNs-r.minRTTAt > int64(10*time.Second) && adj < r.minRTT*115/100 {
+		// 未托管刷新时保留 10 秒 115% 被动漂移；托管时交由空闲刷新与按需 ProbeRTT，防止满载站立队列被吞进 minRTT。
+		if !r.managedMinRTT && nowNs-r.minRTTAt > int64(10*time.Second) && adj < r.minRTT*115/100 {
 			r.minRTT = adj
 			r.minRTTAt = nowNs
 		}
@@ -97,6 +110,13 @@ func (r *RTTStats) Snapshot() (srtt, minRTT, latestRTT, rttvar time.Duration) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.srtt, r.minRTT, r.latestRTT, r.rttvar
+}
+
+// HasSample 返回是否已采到至少一个真实 RTT 样本（区分假默认值 defaultInitialRTT）。
+func (r *RTTStats) HasSample() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.hasSample
 }
 
 // LossTimeThreshold 返回 RFC 9002 时间判丢阈值：max(9/8 * max(srtt, latest), 10ms)。
@@ -213,18 +233,8 @@ const (
 	miraiProbeUp
 )
 
-// MiraiCC 是自研的统一融合用户态 UDP 拥塞控制引擎（默认唯一推荐引擎），
-// 彻底终结“选 BBR 还是选 Brutal”的割裂：
-//  1. 抗抖动排队感知：基于 queueDelay = srtt - minRTT 与 max(25ms, 2*rttvar) 动态门限，
-//     在跨国公网自然路由抖动下不误刹车，真正出现排队膨胀时立即排空；
-//  2. 极速起步 + 无排队连跳探顶：足够大的初始 cwnd（不卡 259ms/304ms 首 RTT），
-//     起步即开启随机丢包免疫补偿；巡航期只要满载无排队且交付上涨就连续 PROBE_UP，1~2s 摸满 500M~1Gbps；
-//  3. 窗口级边际交付收益检验（Marginal Goodput Check）：用整 2-RTT 窗口平均好吞吐与发送率对比
-//     （而非易抖动的单包瞬时样本），精准分离：
-//     - 浅缓冲/窄口真拥塞（如窄带宽容器瓶颈、高延迟拥堵点）：多发不增交付且排队/丢包飙升 → 立刻 Drain 排空 + 设动态软天花板，绝不自爆；
-//     - 跨国晚高峰随机/比例丢包（3%~30%+）：队列健康且增发带来线性交付增长 → 自动推满 3.5x Brutal 级丢包补偿，免手填带宽也能硬刚高丢包；
-//  4. 可选软引导速率 targetMbps：若用户填了带宽，仅作为起飞引导与上限保护，绝不盲灌撞墙；
-//  5. 应用受限（App-Limited）保护：AI-SSE / 网页短流不冲刷已学带宽，保持零排队与极低首包延迟。
+// MiraiCC 结合交付带宽、排队变化和两个 RTT 内的交付收益控制发送速率。
+// 应用受限时保留已学带宽，满载时按需排空并验证路径基线。
 type MiraiCC struct {
 	mu sync.Mutex
 
@@ -236,7 +246,7 @@ type MiraiCC struct {
 	phase       miraiPhase
 	phaseAt     int64
 	roundAt     int64
-	roundCnt    int
+	wasLimited  bool
 	cruiseRnds  int
 	drainForced bool
 
@@ -244,8 +254,9 @@ type MiraiCC struct {
 	bwSamples [10]float64
 	bwIdx     int
 	maxBW     float64
+	sampledBW bool // 已获得至少一轮满载交付样本
 
-	// 动态真拥塞软天花板（遇窄口排队时锚定防盲灌，6 秒无拥塞后自动平滑解锁重探）
+	// 动态真拥塞软天花板（遇窄口排队时锚定防盲灌，无严重拥塞后自动平滑解锁重探）
 	bwCeiling   float64
 	bwCeilingAt int64
 
@@ -253,8 +264,24 @@ type MiraiCC struct {
 	fullBW      float64
 	fullBWCount int
 
+	drainSevere   bool
+	startupDrain  bool
+	drainStartQ   time.Duration
+	drainPeakQ    time.Duration
+	drainMinQ     time.Duration
+	observeUntil  int64
+	sharedSince   int64
+	sharedUntil   int64
+	sharedFloor   time.Duration
+	sharedPeak    time.Duration
+	sharedBaseQ   time.Duration
+	sharedGoodput float64
+	priorFloor    time.Duration
+	priorDrainAt  int64
+
 	// 精确 2-RTT 窗口边际交付收益检验（抗单包 ACK 聚合噪声）
 	lossWin         lossWindow
+	background      lossProbe
 	compCap         float64 // 动态丢包补偿上限 [1.0, 3.5]
 	winStartNs      int64
 	winAckedBytes   int64
@@ -264,9 +291,15 @@ type MiraiCC struct {
 	prevWinLoss     float64
 	probeStartGP    float64
 
+	path pathProbe
+
 	pacingRate float64
 	cwnd       int
 	lastLoss   float64
+}
+
+type rttManagedCC interface {
+	OnAckWithRTT(ackedBytes int, lostBytes int, deliveryRateBps float64, rttStats *RTTStats, inFlightBytes int, nowNs int64)
 }
 
 // NewMiraiCC 创建自研统一融合拥塞控制器。
@@ -297,17 +330,9 @@ func NewMiraiCC(mtu int, targetMbps uint32, maxCwndBytes int) *MiraiCC {
 	if initRate > maxRate {
 		initRate = maxRate
 	}
-	// 初始 cwnd 至少覆盖 250ms 起步 BDP 或 2MB（受 maxCwndBytes 严格约束，保护 128MB 小机）
-	initCwnd := int(initRate * 0.25)
-	if initCwnd < 2*1024*1024 {
-		initCwnd = 2 * 1024 * 1024
-	}
-	if initCwnd > maxCwndBytes {
-		initCwnd = maxCwndBytes
-	}
-	if initCwnd < 256*1024 {
-		initCwnd = 256 * 1024
-	}
+	// 尚无路径反馈时至多放行两个发送批次，避免把假定的起步速率
+	// 当成已测得的容量，在窄链路上积压数秒的重传。
+	initCwnd := min(maxCwndBytes, 2*txBatchCap*mtu)
 
 	return &MiraiCC{
 		mtu:          mtu,
@@ -337,64 +362,119 @@ func (m *MiraiCC) SetMaxCwnd(maxBytes int) {
 	m.mu.Unlock()
 }
 
+// InProbeRTT 报告当前是否处于按需延迟基线探测期。
+func (m *MiraiCC) InProbeRTT() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.path.active()
+}
+
 func (m *MiraiCC) OnAck(ackedBytes int, lostBytes int, deliveryRateBps float64, srtt, minRTT, rttvar time.Duration, inFlightBytes int, nowNs int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.onAckCore(ackedBytes, lostBytes, deliveryRateBps, rttReading{srtt: srtt, minRTT: minRTT, latest: srtt, variation: rttvar}, nil, inFlightBytes, nowNs)
+}
 
+// OnAckWithRTT 让会话与拥塞控制器使用同一条路径基线。
+func (m *MiraiCC) OnAckWithRTT(ackedBytes int, lostBytes int, deliveryRateBps float64, rttStats *RTTStats, inFlightBytes int, nowNs int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onAckCore(ackedBytes, lostBytes, deliveryRateBps, rttStats.reading(), rttStats, inFlightBytes, nowNs)
+}
+
+// 换路时确认可能先集中到达，随后才有足够样本确认 RTT 缩短。
+// 交付样本在轮次边界会同时写入当前槽和下一槽，清掉两者才能
+// 避免排空后再次选中同一个峰值。没有更早的样本时等新一轮交付。
+func (m *MiraiCC) discardTransitionRates() {
+	previous := (m.bwIdx + len(m.bwSamples) - 1) % len(m.bwSamples)
+	m.bwSamples[previous], m.bwSamples[m.bwIdx] = 0, 0
+	if best := slices.Max(m.bwSamples[:]); best > 0 {
+		m.maxBW = best
+	}
+}
+
+func (m *MiraiCC) onAckCore(ackedBytes int, lostBytes int, deliveryRateBps float64, sample rttReading, stats *RTTStats, inFlightBytes int, nowNs int64) {
 	m.lossWin.add(ackedBytes, lostBytes, nowNs)
 	m.lastLoss = m.lossWin.rate(nowNs)
-	m.winAckedBytes += int64(ackedBytes)
-	m.winLostBytes += int64(lostBytes)
 
 	if m.roundAt == 0 {
+		// 首个 ACK 之前只记录损失，尚无交付证据可用于调整起步窗口。
+		if ackedBytes == 0 {
+			return
+		}
 		m.roundAt = nowNs
 		m.phaseAt = nowNs
 		m.winStartNs = nowNs
+	} else {
+		m.winAckedBytes += int64(ackedBytes)
+		m.winLostBytes += int64(lostBytes)
 	}
 
-	rttNs := int64(minRTT)
-	if rttNs < int64(15*time.Millisecond) {
-		rttNs = int64(15 * time.Millisecond)
+	if sample.minRTT <= 0 {
+		sample.minRTT = defaultInitialRTT
+	}
+	effRTT := max(15*time.Millisecond, sample.srtt, sample.minRTT)
+	estBDP := m.maxBW * effRTT.Seconds()
+	// 起步窗口小于预估 BDP 时，填满窗口的发送方仍是满载。
+	expectedFlight := min(estBDP, float64(m.cwnd))
+	// 测量背景损失期间按主动限速后的在途量判断。用降速前的峰值
+	// 会把批量确认后的满载发送误判为空闲，反复中断并重启测量。
+	if m.background.active() {
+		expectedFlight = min(expectedFlight, m.background.pace*effRTT.Seconds())
+	}
+	const smallWindow = 256 << 10
+	appLimited := float64(inFlightBytes) < expectedFlight*0.40 && inFlightBytes < smallWindow
+	// 空闲时间不构成一个完整的带宽采样轮次。等恢复满载后收到一轮
+	// 反馈再滚动带宽窗口，避免首个小 ACK 淘汰初始估计。
+	if m.wasLimited && !appLimited {
+		m.roundAt, m.winStartNs = nowNs, nowNs
+		m.winAckedBytes, m.winLostBytes = 0, 0
+	}
+	m.wasLimited = appLimited
+	discardRate := false
+	if stats != nil && sample.seq != 0 {
+		wasProbing := m.path.active()
+		wasUnverified := m.path.unverified
+		// 大幅下降尚在等待三样本确认时，RTT 基线未变，但交付率
+		// 已经可能受到 ACK 压缩影响。
+		discardRate = sample.latest < sample.minRTT
+		target := m.path.target(estBDP, m.mtu, m.maxCwndBytes)
+		m.path.update(stats, &sample, nowNs, ackedBytes, inFlightBytes, target, m.mtu, appLimited, m.lastLoss)
+		if !wasUnverified && m.path.unverified {
+			m.discardTransitionRates()
+			estBDP = m.maxBW * effRTT.Seconds()
+		}
+		// 路由缩短时，集中返回的 ACK 会在数十毫秒内把交付率放大数倍。
+		// 排空期间只保留切换前的估计。新基线确认后重新收集损失，
+		// 避免把旧路径的溢出补偿到新路径上。探测超时不清除历史。
+		discardRate = discardRate || (m.path.active() && m.path.unverified) || (wasProbing && wasUnverified)
+		if discardRate {
+			deliveryRateBps = 0
+		}
+		if wasUnverified && !m.path.unverified {
+			m.lossWin = newLossWindow(time.Duration(m.lossWin.bucketNs))
+			m.lastLoss = 0
+			m.background = lossProbe{}
+		}
+		if m.path.active() || m.path.unverified {
+			m.sharedUntil, m.observeUntil, m.priorDrainAt = 0, 0, 0
+		}
+		if wasProbing && !m.path.active() {
+			m.phase, m.phaseAt, m.cruiseRnds = miraiCruise, nowNs, 0
+			m.drainForced = false
+		}
 	}
 
-	// 1. 抗公网抖动排队延迟感知（取代僵硬的 rttRatio 一刀切）
-	var queueDelay time.Duration
-	if srtt > minRTT {
-		queueDelay = srtt - minRTT
+	rttNs := int64(max(15*time.Millisecond, sample.minRTT))
+	q := sample.queue()
+	shared := m.observeDrain(q, nowNs, ackedBytes > 0 && (stats == nil || sample.sampledAt == nowNs))
+	if shared {
+		// 让出带宽后仍持续排队，给竞争流回填留出余量。
+		q.target = max(q.target, min(38*time.Millisecond, sample.minRTT/3))
 	}
-	jitterMargin := 2 * rttvar
-	if jitterMargin < 25*time.Millisecond {
-		jitterMargin = 25 * time.Millisecond
-	}
-	if jitterMargin > 80*time.Millisecond {
-		jitterMargin = 80 * time.Millisecond
-	}
-	rttRatio := 1.0
-	if minRTT > 0 && srtt > 0 {
-		rttRatio = float64(srtt) / float64(minRTT)
-	}
-	isQueueing := queueDelay > jitterMargin && rttRatio >= 1.25
-	severeMargin := 3 * rttvar
-	if severeMargin < 60*time.Millisecond {
-		severeMargin = 60 * time.Millisecond
-	}
-	if severeMargin > 150*time.Millisecond {
-		severeMargin = 150 * time.Millisecond
-	}
-	isSevereQueue := queueDelay > severeMargin && rttRatio >= 1.55
+	isSevereQueue := q.delay >= q.severe
 
-	// 2. 判定是否为应用受限（App-Limited，如 AI-SSE 小包或间歇浏览）
-	effRTT := srtt
-	if minRTT > effRTT {
-		effRTT = minRTT
-	}
-	if effRTT < 15*time.Millisecond {
-		effRTT = 15 * time.Millisecond
-	}
-	estBDP := m.maxBW * (float64(effRTT) / 1e9)
-	appLimited := float64(inFlightBytes) < estBDP*0.35 && inFlightBytes < 256*1024 && ackedBytes < 4*m.mtu
-
-	// 3. 更新滑动最大有效交付带宽（防瞬时 ACK 聚合毛刺超过 maxRate）
+	// 更新滑动最大有效交付带宽（防瞬时 ACK 聚合毛刺超过 maxRate）
 	if deliveryRateBps > 0 {
 		capped := deliveryRateBps
 		if capped > m.maxRateBps {
@@ -409,9 +489,8 @@ func (m *MiraiCC) OnAck(ackedBytes int, lostBytes int, deliveryRateBps float64, 
 	}
 
 	// 仅在非 app-limited 且有实质交付样本时推进 10-RTT 带宽窗口
-	newRound := nowNs-m.roundAt >= rttNs && !appLimited && (deliveryRateBps > 0 || m.winAckedBytes >= int64(8*m.mtu))
+	newRound := nowNs-m.roundAt >= rttNs && !appLimited && !discardRate && !m.path.active() && (deliveryRateBps > 0 || m.winAckedBytes >= int64(8*m.mtu))
 	if newRound {
-		// 融合窗口实时交付率，平滑掉单包采样毛刺
 		roundSample := deliveryRateBps
 		if winDt := float64(nowNs-m.winStartNs) / 1e9; winDt >= 0.02 && m.winAckedBytes > 0 {
 			winGP := float64(m.winAckedBytes) / winDt
@@ -423,29 +502,27 @@ func (m *MiraiCC) OnAck(ackedBytes int, lostBytes int, deliveryRateBps float64, 
 			roundSample = m.maxRateBps
 		}
 		m.roundAt = nowNs
-		m.roundCnt++
 		if roundSample > 0 {
 			m.bwIdx = (m.bwIdx + 1) % len(m.bwSamples)
 			m.bwSamples[m.bwIdx] = roundSample
-			best := 0.0
-			for _, v := range m.bwSamples {
-				if v > best {
-					best = v
-				}
-			}
-			if best > 0 {
-				m.maxBW = best
-			}
+			m.maxBW = slices.Max(m.bwSamples[:])
+			m.sampledBW = true
+			m.path.checkInitialFlight(m.maxBW, m.lastLoss, q)
 		}
 	}
 
-	// 4. 每 2 RTT（至少 200ms）执行无噪声窗口级边际交付收益检验（Marginal Goodput Check）
+	// 每 2 RTT（至少 200ms）比较交付收益。应用受限和测量路径期间清空统计。
 	mgInterval := 2 * rttNs
 	if mgInterval < int64(200*time.Millisecond) {
 		mgInterval = int64(200 * time.Millisecond)
 	}
 	var lastWinGP float64
-	if nowNs-m.winStartNs >= mgInterval {
+	if appLimited || discardRate || m.path.active() {
+		m.prevWinSendRate = 0
+		m.winStartNs = nowNs
+		m.winAckedBytes = 0
+		m.winLostBytes = 0
+	} else if nowNs-m.winStartNs >= mgInterval {
 		dtSec := float64(nowNs-m.winStartNs) / 1e9
 		totBytes := m.winAckedBytes + m.winLostBytes
 		if dtSec > 0 && totBytes > 0 {
@@ -454,38 +531,48 @@ func (m *MiraiCC) OnAck(ackedBytes int, lostBytes int, deliveryRateBps float64, 
 			winLoss := float64(m.winLostBytes) / float64(totBytes)
 			lastWinGP = winGP
 
-			// 只要本窗口发包速率贴近/超过已知带宽（或已观察到排队/明显丢包），即处于非空闲探测态，执行边际拥塞判别。
-			// 注：绝不可拿虚高的 pacingRate(含 gain*comp) 做分母，否则高补偿倍率下会误判为“未满载”而屏蔽真拥塞检测！
-			saturated := m.winAckedBytes >= int64(16*m.mtu) && (winSend >= m.maxBW*0.70 || isQueueing || winLoss >= 0.05)
+			saturated := m.winAckedBytes >= int64(16*m.mtu) && winSend >= m.maxBW*0.50
+			// 只用完整的满载窗口核对放宽排队预算后的收益。若交付已提高，
+			// 后续维持相同份额也是有效的，不能只与紧邻的上一轮比较。
+			if saturated && shared && m.winStartNs >= m.sharedSince {
+				if m.sharedGoodput == 0 {
+					m.sharedGoodput = winGP
+				} else if winGP < m.sharedGoodput*1.05 && q.delay >= q.target && q.delay >= m.sharedBaseQ+q.target/3 {
+					// 额外排队没有换来交付增长，撤销本次共享判断及其排空记录。
+					m.sharedUntil, m.observeUntil, m.priorDrainAt = 0, 0, 0
+					shared = false
+					q = sample.queue()
+				}
+			}
 			if saturated && m.prevWinSendRate > 0 && m.prevWinGoodput > 0 {
 				sendUp := winSend > m.prevWinSendRate*1.10
 				gpFlat := winGP < m.prevWinGoodput*1.05
-				lossSpike := winLoss > m.prevWinLoss+0.035
+				lossSpike := winLoss > m.prevWinLoss+0.045
 
-				if sendUp && gpFlat && (isQueueing || lossSpike) {
-					// 浅缓冲 / 窄口真拥塞：多发不增效且队列/丢包抬升 → 削减补偿 + 排空 + 设动态软天花板
-					m.compCap = math.Max(1.0, m.compCap-0.35)
+				if sendUp && gpFlat && (lossSpike || (isSevereQueue && winLoss > 0.05)) {
+					m.compCap = math.Max(1.0, m.compCap-0.30)
 					m.drainForced = true
-					ceil := math.Max(winGP*1.12, m.maxBW*0.90)
-					if m.bwCeiling == 0 || ceil < m.bwCeiling {
-						m.bwCeiling = ceil
+					// 仅当真实严重排队且高溢出（>10%）时设置短期软天花板（2.5s 解锁），避免轻度竞争探尾自缚手脚。
+					if isSevereQueue && winLoss > 0.10 {
+						ceil := math.Max(winGP*1.12, m.maxBW*0.92)
+						if m.bwCeiling == 0 || ceil < m.bwCeiling {
+							m.bwCeiling = ceil
+						}
+						m.bwCeilingAt = nowNs
 					}
-					m.bwCeilingAt = nowNs
-				} else if !isQueueing && (winLoss >= 0.015 || m.lastLoss >= 0.015) && winGP >= m.prevWinGoodput*0.96 {
-					// 队列健康 + 随机/比例丢包 + 交付稳健/上涨 → 释放 Brutal 级丢包免疫补偿并解除压制
+				} else if !isSevereQueue && !lossSpike && (winLoss >= 0.015 || m.lastLoss >= 0.015) && winGP >= m.prevWinGoodput*0.95 {
 					m.compCap = math.Min(3.5, m.compCap+0.40)
 					if m.bwCeiling > 0 && winGP >= m.bwCeiling*0.92 {
 						m.bwCeiling = 0
 					}
-				} else if !isQueueing && winGP > m.prevWinGoodput*1.08 {
-					// 有效带宽仍在实打实上涨，清除旧天花板继续爬坡
+				} else if !isSevereQueue && winGP > m.prevWinGoodput*1.06 {
 					m.bwCeiling = 0
 					m.compCap = math.Min(3.5, m.compCap+0.20)
 				}
 			}
 
-			// 若 6 秒未再触发真拥塞，自动解除历史软天花板允许重新探索提速
-			if m.bwCeiling > 0 && nowNs-m.bwCeilingAt >= int64(6*time.Second) && !isQueueing {
+			// 2.5 秒未再触发严重溢出拥塞即解锁历史软天花板
+			if m.bwCeiling > 0 && nowNs-m.bwCeilingAt >= int64(2500*time.Millisecond) && !isSevereQueue {
 				m.bwCeiling = 0
 			}
 
@@ -494,7 +581,6 @@ func (m *MiraiCC) OnAck(ackedBytes int, lostBytes int, deliveryRateBps float64, 
 				m.prevWinSendRate = winSend
 				m.prevWinLoss = winLoss
 			}
-			// 用无噪声窗口好吞吐兜底更新 maxBW，避免极高丢包下个别 ACK 估算偏低
 			if winGP > m.maxBW && winGP <= m.maxRateBps {
 				m.maxBW = winGP
 			}
@@ -504,97 +590,30 @@ func (m *MiraiCC) OnAck(ackedBytes int, lostBytes int, deliveryRateBps float64, 
 		m.winLostBytes = 0
 	}
 
-	// 5. 统一融合状态机：STARTUP -> DRAIN -> CRUISE <-> PROBE_UP
-	switch m.phase {
-	case miraiStartup:
-		if isSevereQueue {
-			m.phase = miraiDrain
-			m.phaseAt = nowNs
-		} else if newRound {
-			if m.maxBW >= m.fullBW*1.15 {
-				m.fullBW = m.maxBW
-				m.fullBWCount = 0
-			} else {
-				m.fullBWCount++
-				if m.fullBWCount >= 3 {
-					m.phase = miraiDrain
-					m.phaseAt = nowNs
-				}
-			}
-		}
-
-	case miraiDrain:
-		if nowNs-m.phaseAt >= rttNs || (!isQueueing && rttRatio < 1.15) {
-			m.phase = miraiCruise
-			m.phaseAt = nowNs
-			m.cruiseRnds = 0
-		}
-
-	case miraiCruise:
-		if m.drainForced || isSevereQueue {
-			m.drainForced = false
-			m.phase = miraiDrain
-			m.phaseAt = nowNs
-		} else if nowNs-m.phaseAt >= rttNs {
-			m.phaseAt = nowNs
-			if !appLimited && !isQueueing {
-				m.cruiseRnds++
-				// 无排队满载状态下每 2 RTT 主动上探一次（若配置了软目标且尚未摸到则 1 RTT 即探）
-				probeGap := 2
-				if m.hintRateBps > 0 && m.maxBW < m.hintRateBps*0.85 && m.bwCeiling == 0 {
-					probeGap = 1
-				}
-				if m.cruiseRnds >= probeGap {
-					m.phase = miraiProbeUp
-					m.cruiseRnds = 0
-					m.probeStartGP = m.maxBW
-					if lastWinGP > 0 {
-						m.probeStartGP = lastWinGP
-					}
-				}
-			}
-		}
-
-	case miraiProbeUp:
-		if m.drainForced || isQueueing {
-			m.drainForced = false
-			m.phase = miraiDrain
-			m.phaseAt = nowNs
-		} else if nowNs-m.phaseAt >= rttNs {
-			m.phaseAt = nowNs
-			// 连续探顶：队列依然健康且带宽创出新高（或未达软引导目标且有效交付维持高位）→ 不刹车继续探！
-			curGP := m.maxBW
-			if lastWinGP > curGP {
-				curGP = lastWinGP
-			}
-			grew := m.probeStartGP > 0 && curGP > m.probeStartGP*1.05
-			underHint := m.hintRateBps > 0 && m.maxBW < m.hintRateBps*0.90 && m.bwCeiling == 0 && !appLimited
-			if !appLimited && (grew || underHint) {
-				m.probeStartGP = curGP
-			} else {
-				m.phase = miraiCruise
-				m.cruiseRnds = 0
-			}
-		}
+	if m.path.active() || m.path.unverified || appLimited || discardRate {
+		m.background.until = 0
+	} else {
+		// 单次交付率可能被 ACK 聚合放大，也可能只包含很小的一批数据。
+		// 探测参考值限定在近期峰值的一半到峰值之间。
+		recent := max(m.maxBW/2, min(m.maxBW, deliveryRateBps))
+		canStart := newRound && ackedBytes > 0 && m.phase != miraiStartup
+		m.background.update(nowNs, effRTT, ackedBytes, lostBytes, m.mtu, recent, m.lastLoss, canStart)
 	}
-
-	// 6. 计算目标有效发送速率与动态随机丢包免疫补偿
-	var gain float64
-	switch m.phase {
-	case miraiStartup:
-		gain = 2.60
-	case miraiDrain:
-		gain = 0.80
-	case miraiProbeUp:
-		gain = 1.35
-	default: // miraiCruise
-		gain = 1.05
-		if isQueueing {
-			gain = 0.90
-		}
+	effCompScale := q.compensation()
+	// 队列持续回填时，降速后测得的背景损失仍会消耗带宽。
+	// 只恢复已测部分，新增损失受 compensated 限制，严重排空仍暂停补偿。
+	if shared && m.background.measuredAt != 0 && q.latest < 2*q.severe {
+		effCompScale = 1
 	}
-
-	// 基准有效带宽（受软天花板与可选软目标约束）
+	if m.path.unverified || m.path.initialFlightRate > 0 {
+		effCompScale = 0
+	}
+	effLoss := m.background.compensated(m.lastLoss)
+	gain := m.advancePhase(q, shared, appLimited, newRound, lastWinGP, nowNs, rttNs, effRTT)
+	// 常速下的损失明显高于降速测量值时，减小下一轮探顶造成的溢出。
+	if m.phase == miraiProbeUp && m.lastLoss > effLoss+0.02 {
+		gain = min(gain, 1.12)
+	}
 	baseBW := m.maxBW
 	if m.bwCeiling > 0 && baseBW > m.bwCeiling {
 		baseBW = m.bwCeiling
@@ -603,56 +622,74 @@ func (m *MiraiCC) OnAck(ackedBytes int, lostBytes int, deliveryRateBps float64, 
 		baseBW = m.hintRateBps
 	}
 
-	// 融合 Brutal 抗丢包免疫补偿：仅在无严重排队时按 1/(1-effLoss) 补足有效速率（受 compCap 动态管制）
+	// 最小窗口可容纳四包，但窄链路一个 RTT 可能送不完四包。
+	// 排空与巡航共用单包速率下限，避免下限本身制造持续排队。
+	minRate := min(4e6/8, float64(m.mtu)/effRTT.Seconds())
+	if m.path.active() {
+		frac := 0.65
+		if m.path.unverified || isSevereQueue {
+			frac = 0.25
+		}
+		m.pacingRate = min(m.maxRateBps, max(minRate, baseBW*frac))
+		m.cwnd = m.path.target(estBDP, m.mtu, m.maxCwndBytes)
+		return
+	}
+
+	// 起步增益已在主动探测容量。尚未分离背景损失时，叠加补偿
+	// 会放大起步溢出，并抵消第一次排空。严重积压时也暂停补偿。
+	if m.phase == miraiStartup || (m.phase == miraiDrain && (m.startupDrain || m.drainSevere)) {
+		effCompScale = 0.0
+	}
+
 	comp := 1.0
-	if m.lastLoss > 0.005 && !isSevereQueue {
-		effLoss := m.lastLoss
+	if effLoss > 0.005 && effCompScale > 0 {
 		if effLoss > 0.72 {
 			effLoss = 0.72
 		}
-		comp = 1.0 / (1.0 - effLoss)
-		if comp > m.compCap {
-			comp = m.compCap
+		rawComp := 1.0 / (1.0 - effLoss)
+		if rawComp > m.compCap {
+			rawComp = m.compCap
 		}
+		comp = 1.0 + (rawComp-1.0)*effCompScale
 	}
 
 	rate := baseBW * gain * comp
-	minRate := 4.0 * 1e6 / 8.0 // 保底 4 Mbps 防止极端丢包饿死探针
-	if rate < minRate {
-		rate = minRate
+	if m.background.active() {
+		rate = min(rate, m.background.pace)
 	}
-	if rate > m.maxRateBps {
-		rate = m.maxRateBps
-	}
+	rate = min(m.maxRateBps, max(minRate, rate))
 	m.pacingRate = rate
 
-	// 7. 计算自适应拥塞窗口（兼顾 304ms 长肥管道满速与 128MB 小机严格封顶）
-	cwndGain := 2.5
+	// 自适应拥塞窗口，受会话预算约束。
+	cwndGain := 2.6
 	if m.phase == miraiStartup {
-		cwndGain = 3.0
-	} else if m.phase == miraiProbeUp {
 		cwndGain = 2.8
+	} else if m.phase == miraiProbeUp {
+		cwndGain = 2.7
 	}
 	if isSevereQueue {
-		cwndGain = 1.5
-	} else if isQueueing {
 		cwndGain = 1.9
 	}
 
-	// cwnd 既参考 baseBW*cwndGain*comp，又保底 pacingRate*1.2*effRTT 确保高随机丢包下不卡窗
 	bdp := baseBW * (float64(effRTT) / 1e9)
 	targetCwnd := int(bdp * cwndGain * comp)
 	paceCwnd := int(rate * (float64(effRTT) / 1e9) * 1.35)
-	if !isQueueing && paceCwnd > targetCwnd {
+	if !isSevereQueue && paceCwnd > targetCwnd {
 		targetCwnd = paceCwnd
 	}
-	if targetCwnd < 256*1024 {
-		targetCwnd = 256 * 1024
+	targetCwnd = max(targetCwnd, smallWindow)
+	if !m.sampledBW {
+		// 小请求可以测出 RTT，不能证明起步带宽。首轮满载前保留小流窗口，
+		// 连续空闲 ACK 不累加额度。满载后只按已交付字节扩窗。
+		budget := max(m.cwnd, inFlightBytes)
+		if !appLimited {
+			budget += 2 * ackedBytes
+		} else if ackedBytes > 0 && m.path.initialFlightRate == 0 {
+			budget = max(budget, smallWindow)
+		}
+		targetCwnd = min(targetCwnd, budget)
 	}
-	if targetCwnd > m.maxCwndBytes {
-		targetCwnd = m.maxCwndBytes
-	}
-	m.cwnd = targetCwnd
+	m.cwnd = min(targetCwnd, m.maxCwndBytes)
 }
 
 func (m *MiraiCC) PacingRateBps() float64 {

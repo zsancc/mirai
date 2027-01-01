@@ -283,6 +283,10 @@ func newSession(connID uint64, userID string, isClient bool, sock *PacketSocket,
 		initStreamWin = cfg.MaxStreamRecvWindow
 	}
 	initConnWin, initStreamWin = initialWindows(initConnWin, initStreamWin)
+	rttStats := NewRTTStats()
+	if _, ok := cc.(rttManagedCC); ok {
+		rttStats.SetManagedMinRTT(true)
+	}
 	s := &Session{
 		connID:             connID,
 		userID:             userID,
@@ -290,7 +294,7 @@ func newSession(connID uint64, userID string, isClient bool, sock *PacketSocket,
 		cfg:                cfg,
 		sendCipher:         sendC,
 		recvCipher:         recvC,
-		rttStats:           NewRTTStats(),
+		rttStats:           rttStats,
 		cc:                 cc,
 		pacer:              NewPacer(cfg.MTU),
 		recvAck:            NewRecvAckTracker(),
@@ -975,6 +979,16 @@ func (s *Session) dispatchFrames(plain []byte, nowNs int64) (bool, error) {
 	return ackEliciting, err
 }
 
+func (s *Session) updateCongestion(acked, lost int, rate float64, nowNs int64) {
+	flight := s.sentTracker.InFlightBytes()
+	if managed, ok := s.cc.(rttManagedCC); ok {
+		managed.OnAckWithRTT(acked, lost, rate, s.rttStats, flight, nowNs)
+		return
+	}
+	srtt, base, _, variation := s.rttStats.Snapshot()
+	s.cc.OnAck(acked, lost, rate, srtt, base, variation, flight, nowNs)
+}
+
 func (s *Session) dispatchFramesInto(plain []byte, ackScratch []AckRange, nowNs int64) (bool, bool, error) {
 	droppedReliable := false
 	ackEliciting, err := DecodeFramesInto(plain, FrameHandler{
@@ -984,8 +998,7 @@ func (s *Session) dispatchFramesInto(plain []byte, ackScratch []AckRange, nowNs 
 				s.recvAck.PruneUpTo(out.ConfirmedPeerPkt)
 			}
 			if out.AckedBytes > 0 || out.LostBytes > 0 {
-				srtt, minRTT, _, rttvar := s.rttStats.Snapshot()
-				s.cc.OnAck(out.AckedBytes, out.LostBytes, out.DeliveryRateBps, srtt, minRTT, rttvar, s.sentTracker.InFlightBytes(), nowNs)
+				s.updateCongestion(out.AckedBytes, out.LostBytes, out.DeliveryRateBps, nowNs)
 			}
 			if len(out.LostFrames) > 0 {
 				s.enqueueRetransmitFrames(out.LostFrames)
@@ -1432,8 +1445,7 @@ func (s *Session) sendLoop() {
 		// 3. 检测时间判丢与 PTO 尾包重传
 		lostBytes, lostFrames, nextLossDue := s.sentTracker.DetectTimeLoss(s.rttStats, nowNs)
 		if lostBytes > 0 {
-			srtt, minRTT, _, rttvar := s.rttStats.Snapshot()
-			s.cc.OnAck(0, lostBytes, 0, srtt, minRTT, rttvar, s.sentTracker.InFlightBytes(), nowNs)
+			s.updateCongestion(0, lostBytes, 0, nowNs)
 		}
 		if len(lostFrames) > 0 {
 			s.enqueueRetransmitFrames(lostFrames)

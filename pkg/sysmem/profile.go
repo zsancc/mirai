@@ -152,7 +152,12 @@ func ProfileForBytes(totalBytes uint64) Profile {
 		}
 
 	default:
-		// >= 2GB 常规及高配服务器：全速千兆千并发档
+		// 此档从 1537 MiB 开始。仅在至少 2 GiB 时扩大接收窗口，
+		// 发送上限与多会话预算不变。
+		recv := uint64(24 * mib)
+		if mb >= 2048 {
+			recv = 64 * mib
+		}
 		softLimit := int64(totalBytes * 80 / 100)
 		if softLimit > 8*1024*mib {
 			softLimit = 8 * 1024 * mib
@@ -162,8 +167,8 @@ func ProfileForBytes(totalBytes uint64) Profile {
 			TierName:           "large-2GB+",
 			GoMemLimitBytes:    softLimit,
 			GoGCPercent:        100,
-			MaxConnWindow:      24 * mib,
-			MaxStreamWindow:    18 * mib,
+			MaxConnWindow:      recv,
+			MaxStreamWindow:    recv * 3 / 4,
 			MaxCwndBytes:       24 * mib,
 			MaxStreamSendQueue: 2 * mib,
 			MaxSentRingCap:     32768,

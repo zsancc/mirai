@@ -98,7 +98,7 @@ fetch_latest_tag() {
   local tag
   tag="$(http_get "$api" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
   if [ -z "$tag" ]; then
-    die "获取 GitHub 最新版本失败，请检查服务器网络或通过 MIRAI_VERSION=v1.0.6 手动指定版本"
+    die "获取 GitHub 最新版本失败，请检查服务器网络或通过 MIRAI_VERSION=v1.0.7 手动指定版本"
   fi
   echo "$tag"
 }

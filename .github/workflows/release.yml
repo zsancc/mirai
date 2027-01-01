@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.6; empty = auto snapshot)'
+        description: 'Release tag name (e.g. v1.0.7; empty = auto snapshot)'
         required: false
         default: ''
       mihomo_tag:
@@ -163,17 +163,12 @@ jobs:
           name: Mirai ${{ steps.rel.outputs.tag }} (mihomo ${{ env.MIHOMO_TAG }})
           generate_release_notes: true
           body: |
-            **v1.0.6 更新**
-            - **开源跨平台客户端正式发布（Windows / Linux / Android）**：完全移除云控与账号体系，均直接内嵌 **Mihomo `${{ env.MIHOMO_TAG }}` + Mirai 双栈核心**，下载即用：
-              - **Windows 11 / 10 原生客户端**（`mirai-desktop-windows-{amd64,arm64}.exe`）：Win32 原生界面、5 套主题皮肤、系统托盘、TUN 透明代理、节点增删改与 `mirai://` 导入导出。
-              - **Linux 客户端**（`mirai-desktop-linux-{amd64,arm64}`）：零 CGO 纯静态单二进制，内置 5 套主题 Web 控制台与 `--headless` / `--connect` / `--import` 命令行模式。
-              - **Android 客户端**（`mirai-android-arm64.apk`）：Jetpack Compose + VpnService TUN + 下拉快捷磁贴 + 分应用绕过 VPN + 节点管理与 APK 更新。
-            - **标准 `mirai://` 分享链接**：支持单条/多行 `mirai://` 链接、Base64 订阅与标准 Mihomo YAML 节点导入，并支持导出 `mirai://` 链接。
-            - **直连开源更新与官方 Geo 规则**：客户端更新直连 GitHub Releases (`zsancc/mirai`) 并核对 `SHA256SUMS.txt`；Geo 规则直连官方 `MetaCubeX/meta-rules-dat`（含首次无 Geo 降级连通后后台自动补拉热重载）。
-            - **服务端一键安装与 `mirai` 管理工具**（`scripts/install.sh`）：一键安装 `mirai-server`、自动生成密钥与配置、输出 `mirai://` 链接、注册 systemd/OpenRC 服务并安装 `/usr/local/bin/mirai` 交互式管理面板。
-            - **升级内置 Mihomo 内核至 `${{ env.MIHOMO_TAG }}`**。
+            **${{ steps.rel.outputs.tag }} 更新**
 
-            **兼容性说明**：Mirai 协议与 v1.0.3 ~ v1.0.5 完全互通（v1.0.2 及更早版本 UDP 握手已不兼容）。
+            - Mirai-CC 在空闲后重新计算交付速率，避免把空闲时间算进新一批数据的传输时间。共享链路上会观察降速后的排队变化，再决定是否继续降速。
+            - 按 RTT 和抖动调整排队目标。起步超发或路径变化后，在低在途量下复测 RTT，减少深缓冲对延迟估计的影响。高随机丢包时结合排队和交付变化判断拥塞。
+            - 自动内存档位达到 2 GiB 时，UDP 会话与单流接收窗口分别扩大到 64 MiB 和 48 MiB。发送窗口上限仍为 24 MiB。手动配置保持原有行为。
+            - UDP 握手沿用版本 2，可与 v1.0.3 至 v1.0.6 互通。TCP 格式不变。
 
             ### 产物说明
             - **开箱即用图形客户端（内置 Mihomo `${{ env.MIHOMO_TAG }}` + Mirai）**：

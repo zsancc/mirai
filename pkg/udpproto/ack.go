@@ -468,6 +468,11 @@ func (s *SentPacketTracker) trackSentLocked(pktNum uint64, wireBytes int, ackEli
 		}
 		slot.clearFrames()
 	}
+	// 在途包清空后，下一批的交付计时从重新发送开始。
+	// 同一批尚未收到确认的包使用同一个起点。
+	if ackEliciting && s.inFlightAckElicit == 0 {
+		s.deliveredTime = nowNs
+	}
 	*slot = sentPacketSlot{
 		state:          slotInFlight,
 		pktNum:         pktNum,

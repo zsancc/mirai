@@ -17,14 +17,14 @@ fun readAppVersion(): String {
         val v = vf.readText(Charsets.UTF_8).trim().trimStart('v', 'V')
         if (v.isNotEmpty()) return v
     }
-    return "1.0.6"
+    return "1.0.7"
 }
 
 fun semverToCode(ver: String): Int {
     val parts = ver.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
     val maj = parts.getOrElse(0) { 1 }
     val min = parts.getOrElse(1) { 0 }
-    val pat = parts.getOrElse(2) { 6 }
+    val pat = parts.getOrElse(2) { 7 }
     return maj * 10000 + min * 100 + pat
 }
 

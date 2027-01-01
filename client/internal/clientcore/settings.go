@@ -26,7 +26,7 @@ const (
 
 // ClientVersion / ClientPlatform / ClientArch 在构建时可通过 -ldflags 注入。
 var (
-	ClientVersion  = "1.0.6"
+	ClientVersion  = "1.0.7"
 	ClientPlatform = runtime.GOOS
 	ClientArch     = runtime.GOARCH
 )

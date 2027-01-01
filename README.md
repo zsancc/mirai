@@ -96,14 +96,14 @@ mirai://<user_id>:<psk>@<host>:<port>?pk=<server_public_key>&transport=auto&udp_
 - **TCP + UDP 双栈互补（`transport: auto | udp | tcp`）**：
   - **UDP 栈（`mirai-udp`）**：34B 极简线开销、多路复用无跨流队头阻塞（HOL）、原生不可靠 `Datagram`（DNS/游戏/QUIC 零 ARQ 转发）、64 位 Linux 纯 Go 零拷贝 UDP GSO（`UDP_SEGMENT`）与 `sendmmsg`/`recvmmsg`、客户端无感源端口轮转与多端口跳跃、黑洞自动逃逸、UDP 失联后台探测重建与自适应 NAT 保活学习。
   - **TCP 栈（`mirai-tcp`）**：22B 精简帧头、可归还惰性热连接池（平时 0 常驻无心跳）、大流按需异步预读、0-RTT 首包直达、支持 UDP-over-TCP 兜底。
-- **自研统一融合 UDP 拥塞控制 `Mirai-CC`（默认唯一推荐引擎）**：融合队列延迟抗抖动感知、无排队连续探顶、2-RTT 窗口级边际交付收益检验与最高 `3.5×` 随机丢包免疫补偿；无需手填死带宽，自动区分“窄口/浅缓冲真拥塞”与“跨国随机丢包”。
-- **64MB ~ 64GB 全自动内存自适应（`pkg/sysmem`）**：Linux 启动时自动读取 `cgroup v2 memory.max`、`cgroup v1 memory.limit_in_bytes` 与 `/proc/meminfo` 的最小真实物理上限，自动推导 `GOMEMLIMIT`、`GOGC`、会话/单流窗口、写队列、环形槽与多会话共享总内存预算。128MB/256MB 小内存容器零手工调参即可稳定运行不 OOM。
+- **UDP 拥塞控制 `Mirai-CC`** 按路径 RTT 和抖动调整排队目标，用交付速率和排队变化判断是否需要降速。随机丢包补偿最高为 `3.5×`。确认路由变远时会先降低在途量，用新 RTT 样本验证基线。
+- **内存自适应** 由 `pkg/sysmem` 按运行环境设置窗口和内存预算。Linux 取 cgroup 与物理内存限制中的较小值，其他平台默认按 2 GiB 计算。自 v1.0.7 起，至少 2 GiB 的档位默认允许每个 UDP 会话接收 64 MiB、每条流接收 48 MiB，发送拥塞窗口上限仍为 24 MiB。服务端还会按并发会话数分配预算。可通过 `memory_limit_mb` 或窗口配置覆盖。
 
 ---
 
 ## 协议版本兼容性
 
-- 从 **v1.0.3** 起，UDP 握手使用版本 2（双方通告会话与单流接收窗口），无法与 v1.0.2 及更早版本的 UDP 握手互通；**v1.0.3 ~ v1.0.6 之间完全互通**。TCP 协议格式保持不变。
+- 从 **v1.0.3** 起，UDP 握手使用版本 2（双方通告会话与单流接收窗口），无法与 v1.0.2 及更早版本的 UDP 握手互通；**v1.0.3 至 v1.0.7 沿用相同的握手和帧格式**。TCP 协议格式保持不变。
 - UDP 流控（`Mirai-CC` / `Brutal`）已直接编译内置在 `mirai-server` 中，无需内核权限；TCP 会自动探测宿主可用算法（`mirai > bbr > 系统默认`）。
 
 ---
